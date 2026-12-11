@@ -83,15 +83,15 @@ export function unitResources(u) {
  * The chance of a way at the reading that favours the player (so the bound stays a bound). A way on a curve has no
  * fixed chance: its unit is counted in expected hits of the curve, of which the way gets its factor.
  */
-const wayChance = w => (w.chance === null ? (w.factor !== undefined ? w.factor : 1) : Math.max(w.best !== undefined ? w.best : w.chance || 0, w.then ? w.then.chance : 0))
+export const wayChance = w => (w.chance === null ? (w.factor !== undefined ? w.factor : 1) : Math.max(w.best !== undefined ? w.best : w.chance || 0, w.then ? w.then.chance : 0))
   * (w.share !== undefined ? w.share : 1);
 
 /** What a way is counted in: a feat of a run is its own unit (a wave reached, deposits in one run). */
-const wayUnit = w => w.feat && w.feat.deposits !== undefined ? { of: 'deposits', raid: w.from.raid, least: w.feat.deposits }
+export const wayUnit = w => w.feat && w.feat.deposits !== undefined ? { of: 'deposits', raid: w.from.raid, least: w.feat.deposits }
   : w.feat && w.feat.wave !== undefined ? { of: 'reach', raid: w.from.raid, wave: w.feat.wave } : w.from;
 
 /**
- * input: { entries: [{ id, need }], counted?: { entry id: units already done toward its count } (an account under way; gifts.luckySlots: the Lucky tasks waiting in its queue), activities: [{ skill, id, tier, level, xp, kind, loot: [{ itemId | resource, weight }] }],
+ * input: { entries: [{ id, need }], counted?: { entry id: units already done toward its count } (an account under way; gifts.luckySlots: the Lucky tasks waiting in its queue), toward?: { entry id: the expected count plans made before have rolled toward it } (a chain of plans, policy/chain.js: off what the entry asks), activities: [{ skill, id, tier, level, xp, kind, loot: [{ itemId | resource, weight }] }],
  *          chests: [{ tier, rolls, xp?: { skill, amount } }], kept?: { chest tier: item (a plan: a finished scroll kept as the unopened chest) }, steps?: { of: { tier: steps of a scroll }, walk?: seconds, by?: { 'skill/activity': chance } } (a plan: a rolled scroll is finished by its steps), encounters: [{ taskId,
  *          level, slayXp, spiritXp?, hp? }], crafts?: [{ id, skill, xp, uses: [{ itemId, qty }] }], drops?: { mob: { item: chance a loot roll } }, scraps?: [{ id, gold, gems: { item: n } }], stock?: { item: held }, raids: [{ id, waves }], endless: [{ id, firstWaveSeconds, waveSeconds, reach: [wave], bands?: [id],
  *          chance?(band, wave), steadyFrom?, missing?: { unit kind: why it has no column },
@@ -674,6 +674,11 @@ export function boundModel(input) {
   // hazard per unit of the resource: a roll for a fixed chance, an expected hit of the curve otherwise
   const hazardTerms = (owner, ways) => ways.flatMap(w => unit(w).map(res => [res, hazards.get(res).get(owner) * wayChance(w) / perRoll(w, res)]));
   const rollHazard = (owner, w) => Math.max(...unit(w).map(res => hazards.get(res).get(owner)));
+  // what the plans made before this one have rolled toward a thing (input.toward, in expected things: a chance's
+  // rolls by the chance, a count's units as they are; 'pool:<id>': the hits toward a pool's next new member): off
+  // what is asked, as it would be within one plan. The mean course, not what luck leaves: such a plan is an estimate
+  // (policy/chain.js)
+  const before = id => (input.toward || {})[id] || 0;
   for (const e of entries) {
     const ids = [], add = n => { needs.push(n); ids.push(n.id); };
     // a thing won at a chance per XP gained: the XP the account already has was gained without it and rolls no more
@@ -688,16 +693,17 @@ export function boundModel(input) {
       const chain = one && one.after ? one.after.map(id => byId.get(id)) : [];
       const sameUnit = x => x && x.need.ways && x.need.ways.length === 1 && JSON.stringify(x.need.ways[0].from) === JSON.stringify(one.from);
       const rolls = links => ({ terms: unit(one).map(res => [res, 1]), parts: links.map(x => ({ key: x.id, hazard: rollHazard(x.id, x.need.ways[0]) })) });
-      if (one && one.count) add({ id: e.id, terms: unit(one).map(res => [res, 1]), atLeast: Math.max(0, one.count - ((input.counted || {})[e.id] || 0)) });
+      if (one && one.count) add({ id: e.id, terms: unit(one).map(res => [res, 1]), atLeast: Math.max(0, one.count - ((input.counted || {})[e.id] || 0) - before(e.id)) });
       else if (chain.length && chain.every(sameUnit)) {
         // links owned in turn, each from the same kind of roll: the rolls of every link add up
-        const links = [e, ...chain], n = links.reduce((t, x) => t + 1 / wayChance(x.need.ways[0]), 0);
+        const links = [e, ...chain], n = links.reduce((t, x) => t + Math.max(0, 1 - before(x.id)) / wayChance(x.need.ways[0]), 0);
         add({ id: e.id, terms: unit(one).map(res => [res, 1]), atLeast: n + gone(one), ...(links.every(x => drawable(x.need.ways[0]) && x.need.ways[0].chance !== null && !x.need.ways[0].pool) ? { draw: rolls(links) } : {}) });
       } else {
         const draw = ways.some(w => w.pool) ? { drop: true } // the pool's own row is the one drawn
           : !ways.every(drawable) ? null
           : one && one.chance !== null ? rolls([e]) : { terms: hazardTerms(e.id, ways), keys: [e.id] };
-        add({ id: e.id, terms: termsOf(ways), atLeast: 1 + ways.reduce((t, w) => t + wayChance(w) * gone(w), 0), ...(draw ? { draw } : {}) });
+        const pool = ways.find(w => w.pool);
+        add({ id: e.id, terms: termsOf(ways), atLeast: Math.max(0, 1 - before(pool ? 'pool:' + pool.pool.id : e.id)) + ways.reduce((t, w) => t + wayChance(w) * gone(w), 0), ...(draw ? { draw } : {}) });
       }
     }
     entryNeeds.set(e.id, ids);
@@ -728,7 +734,7 @@ export function boundModel(input) {
   };
   for (const [id, p] of pools) {
     const draw = p.ways.every(drawable) ? { draw: { terms: hazardTerms('pool:' + id, p.ways), keys: Array.from({ length: p.members.size }, (_, i) => 'pool:' + id + '#' + (i + 1)) } } : {};
-    needs.push({ id: 'pool:' + id, terms: termsOf(p.ways), atLeast: poolHits(id, p), ...draw });
+    needs.push({ id: 'pool:' + id, terms: termsOf(p.ways), atLeast: Math.max(0, poolHits(id, p) - before('pool:' + id)), ...draw });
   }
   // what comes by the clock in a plan that counts gold (input.gold.perHour: { gold, xp: Alms XP }): with every
   // hour played, whatever is played

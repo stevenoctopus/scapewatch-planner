@@ -73,6 +73,11 @@ test('withOwned() tries an entry on an account and leaves the account as it was;
   // also when what is tried throws
   assert.throws(() => withOwned(d, { section: 'quests', itemId: 'lost_net' }, [], () => { throw new Error('no'); }), /no/);
   assert.equal(JSON.stringify(d), before);
+  // several entries at once (a list): all owned while it runs, each counted, and none afterwards
+  const purse = { section: 'chest_t0', itemId: 'coin_purse_t0' };
+  assert.deepEqual(withOwned(d, [pet, purse], [], () => [owns(d, pet), owns(d, purse), d.collectionsCount]), [true, true, 5]);
+  assert.deepEqual(withOwned(d, [], [], () => d.collectionsCount), 3);
+  assert.equal(JSON.stringify(d), before);
   assert.deepEqual([pet, { section: 'capes', group: 'mine', itemId: 'cape' }, { section: 'lucky_tools', group: 'mine', itemId: 'pickaxe_lucky' }, { section: 'quests', itemId: 'lost_net' },
     { section: 'task_completion_unlocks', itemId: 'pickaxe_t1' }, { section: 'feeble', group: 'feeble_rat', itemId: 'blade', mob: true },
     { section: 'chest_t0', itemId: 'coin_purse_t0' }, { section: 'skilling_gather', group: 'mine', itemId: 'copper_ore' }].map(e => unlocks(d, e)), [true, true, true, true, true, true, false, false]);

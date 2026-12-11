@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chainPlan, chainCan, stepCost, stepPlan, poolDraw } from '../src/solver/policy/chain.js';
 import { orderPlan } from '../src/solver/policy/order.js';
-import { planOf, farHours, heldReach, hadReach } from '../src/solver/policy/plan.js';
+import { planOf, planInput, farHours, heldReach, hadReach } from '../src/solver/policy/plan.js';
 import { gameSim } from '../src/solver/sim/game.js';
 import { game, logData, logMissing } from './solver/game.js';
 
@@ -464,13 +464,16 @@ test('real game: what a step crafts is the log\'s first craft of it too: behind 
   const dagger = first('copper_dagger'), potion = first('skirmish_potion_t0'), count = sim.d.collectionsCount || 0, seen = [];
   const chain = chainPlan(g, data, sim, i => { seen.push([sim.book.owned.has(dagger), sim.book.owned.has(potion), (sim.d.collectionsCount || 0) - count]); return [{ craft: 'copper_dagger' }, { drink: 'skirmish_potion_t0', needed: true }][i]; }, { rest: false });
   assert.equal(chain.steps.length, 2);
-  assert.deepEqual(seen, [[false, false, 0], [true, false, 1], [true, true, 2]]);
+  // (each step's entries won: the first craft, and what its answer made by the way, the first ore mined and bar smithed: byway.js)
+  const won = chain.steps.map(st => st.won);
+  assert.ok(won[0].includes(dagger) && won[1].includes(potion) && !won[1].includes(dagger), JSON.stringify(won));
+  assert.deepEqual(seen, [[false, false, 0], [true, false, won[0].length], [true, true, won[0].length + won[1].length]]);
   assert.deepEqual([sim.book.owned.has(dagger), sim.book.owned.has(potion), (sim.d.collectionsCount || 0) - count], [false, false, 0]);
   // an item whose first craft the account owns already is made all the same, and counted once
   sim.book.owned.add(dagger);
   const again = [];
-  chainPlan(g, data, sim, i => { again.push((sim.d.collectionsCount || 0) - count); return [{ craft: 'copper_dagger' }][i]; }, { rest: false });
-  assert.deepEqual(again, [0, 0]);
+  const twice = chainPlan(g, data, sim, i => { again.push((sim.d.collectionsCount || 0) - count); return [{ craft: 'copper_dagger' }][i]; }, { rest: false });
+  assert.deepEqual([again, twice.steps[0].won.includes(dagger)], [[0, won[0].length - 1], false]);
   sim.book.owned.delete(dagger);
 });
 
@@ -496,4 +499,44 @@ test('real game: gear of another style is worn on that style\'s loadout (a step\
   chainPlan(g, data, sim, i => { alone.push({ ...((sim.d.equipmentLoadouts || {}).range_1 || {}) }); return [{ craft: 'leather_bow' }][i]; }, { rest: false });
   assert.deepEqual(alone[1], { mainhand: 'leather_bow' });
   assert.throws(() => chainPlan(g, data, sim, [{ craft: 'leather_bow', on: main }], { rest: false }), /does not go on/);
+});
+
+test('real game: what a step\'s answer rolls by the way is carried on (byway.js): the entries it wins are the account\'s own for the steps after it and the rest, the rolls toward the others are off what their own steps ask; the account is left as it was', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 });
+  const ore = 'skilling_gather/mine/copper_ore', relic = 'task_completion_unlocks/novice_altimeter', tool = 'lucky_tools/mine/enchanted_pickaxe_lucky';
+  const way = id => sim.log.entries.find(e => e.id === id).need.ways[0], count = sim.d.collectionsCount || 0;
+  const seen = {};
+  const chain = chainPlan(g, data, sim, i => {
+    if (i === 0) return { skill: 'mine', level: 15 };
+    if (i > 1) return null;
+    Object.assign(seen, { ore: sim.book.owned.has(ore), count: sim.d.collectionsCount, toward: new Map(sim.toward), plan: stepPlan(g, data, sim, relic), input: planInput(g, data, sim, { inputs: true }).input });
+    return relic;
+  }, { rest: false });
+  // the first ore mined is its entry, won with the level's step: owned behind it, and counted in the log
+  const [level, second] = chain.steps;
+  assert.ok(level.won.includes(ore), level.won.join());
+  assert.equal(seen.ore, true);
+  assert.equal(seen.count, count + level.won.length);
+  // the XP of the step rolled the lucky pickaxe, at its chance an XP: not won, and under way
+  near(seen.toward.get(tool), way(tool).chance * level.xp.mine);
+  assert.ok(!level.won.includes(tool) && seen.toward.get(tool) < 0.1);
+  // its tasks rolled the relic (1 in 100 a task): the relic's own step pays what is left of the one expected relic
+  const rolled = seen.toward.get(relic), tasks = way(relic).from.kinds.reduce((t, k) => t + (seen.plan.made['task:' + k] || 0), 0);
+  assert.ok(rolled > 0.05 && rolled < 1, String(rolled));
+  near(rolled + way(relic).chance * tasks, 1, 1e-6);
+  near(second.hours, seen.plan.hours);
+  assert.ok(!second.won || !second.won.includes(relic)); // (its own entry is no by-product)
+  // the plan of what is left is told the rolls too (model.js input.toward)
+  near(seen.input.toward[tool], seen.toward.get(tool));
+  assert.equal(seen.input.entries.some(e => e.id === ore), false);
+  // and the account is left as it was
+  assert.deepEqual([sim.book.owned.has(ore), sim.toward, sim.d.collectionsCount || 0], [false, undefined, count]);
+  // in a list, an entry the steps before it won by the way is a step of no hours
+  const listed = chainPlan(g, data, sim, [{ skill: 'mine', level: 15 }, ore], { rest: false });
+  assert.deepEqual([listed.steps[1].hours, listed.steps[1].xp], [0, {}]);
+  near(listed.hours, level.hours);
+  // an entry had at a level is won with the step that reaches it (the levels taken as reached: `probe`)
+  const cape = {};
+  chainPlan(g, data, sim, i => (i === 0 ? { skill: 'mine', level: 99 } : (cape.owned = sim.book.owned.has('capes/mine/cape'), null)), { rest: false, probe: true });
+  assert.deepEqual([cape.owned, sim.book.owned.has('capes/mine/cape')], [true, false]);
 });

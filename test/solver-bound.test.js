@@ -568,6 +568,11 @@ test('a pool as a plan reads it: the hits it takes to own the members asked for,
   // `next`: the next new member, whichever it turns out to be: one hit, or 4/3 where a hit can land on the owned one
   near(hours([a], { weights, owned, next: true }), hit);
   near(hours([a], { weights, owned, any: true, next: true }), 4 / 3 * hit);
+  // hits the plans made before rolled toward the pool's next member (`toward` of 'pool:<id>') are off what is asked
+  const after = (entries, pool, hits) => lowerBound(base({ encounters: [{ taskId: 'slime', level: 1, slayXp: 4 }], entries, pools: { tools: pool }, toward: { 'pool:tools': hits } })).hours;
+  near(after([a], { weights, owned, next: true }, 0.25), 0.75 * hit);
+  near(after([a], { weights, owned, any: true, next: true }, 0.5), (4 / 3 - 0.5) * hit);
+  near(after([a, b, c], { weights, owned }, 0.5), 2.5 * hit);
 });
 
 test('a dungeon run takes at least the waits between its waves', () => {
@@ -1309,6 +1314,24 @@ test('XP an account already has is no roll for a thing won at a chance per XP: o
   near(gift.hours, 4000 * 2 / 3600);
   // and the XP at hand still counts toward a level
   near(lowerBound(base({ activities: [copper], entries: [cape('mine', 1e5)], gifts: { xp: { mine: 60000 }, heldXp: { mine: 60000 }, rerollCredits: 0 } })).hours, 4000 * 2 / 3600);
+});
+
+test('rolls a plan made before count toward a thing as they do within one plan (`toward`: { entry: the expected count rolled so far }): what is left of the one expected hit is asked for; XP an account has without the thing stays no roll', () => {
+  // a pet at 1 in 100,000 XP of Mine, of which the steps planned before have rolled 0.4 of an expected pet: 60,000 XP to go on copper
+  const pet = { id: 'pets/mine', need: { ways: [{ from: { of: 'xp', skill: 'mine' }, chance: 1e-5 }] } };
+  const gifts = { xp: { mine: 60000 }, heldXp: { mine: 60000 }, rerollCredits: 0 };
+  near(lowerBound(base({ activities: [copper], entries: [pet], toward: { 'pets/mine': 0.4 } })).hours, 6000 * 2 / 3600);
+  // (XP at hand is no roll by itself: what of it the plans before made is told by `toward` alone)
+  near(lowerBound(base({ activities: [copper], entries: [pet], gifts, toward: { 'pets/mine': 0.4 } })).hours, 6000 * 2 / 3600);
+  // a thing certain at a count of units: the units made toward it are done
+  const tablet = { id: 'raid_feeble/tablet', need: { ways: [{ from: { of: 'run', raid: 'feeble' }, chance: 1, count: 100 }] } };
+  near(lowerBound(base({ raids: [{ id: 'feeble', waves: 7 }], entries: [tablet], counted: { 'raid_feeble/tablet': 60 }, toward: { 'raid_feeble/tablet': 30 } })).hours, 10 * 18 / 3600);
+  // links owned in turn: the rolls toward the first are off its share of the chain's rolls (100 x 0.25 + 500 tasks of 10 actions of 2 s)
+  const way = chance => [{ from: { of: 'task', kinds: ['skilling', 'slay'] }, chance }];
+  const novice = { id: 'relics/novice', need: { ways: way(0.01) } }, adept = { id: 'relics/adept', need: { ways: [{ ...way(0.002)[0], after: ['relics/novice'] }] } };
+  near(lowerBound(base({ activities: [copper], entries: [novice, adept], toward: { 'relics/novice': 0.75 } })).hours, 525 * 10 * 2 / 3600);
+  // more than the need is no need (and never a need below nothing)
+  near(lowerBound(base({ activities: [copper], entries: [pet], toward: { 'pets/mine': 1.5 } })).hours, 0);
 });
 
 test('the Master\'s Writ in a plan with the queue (rules.writsPerDay, writsAtHand; an activity\'s figures `written`: [{ size, walk }]): a written task needs a row but no option of its activity, is of the writ\'s own size, and takes a writ of the day', () => {

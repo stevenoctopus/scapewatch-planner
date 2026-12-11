@@ -21,5 +21,7 @@ export function heldOf(sim) {
     // every Lucky task in sight is counted, also those that share a row (too many is on the floor's side)
     luckySlots: waiting.filter(t => t.lucky).length,
     counted,
+    // what the plans of a chain rolled toward the entries not won yet (chain.js, byway.js; none for an account as it is played)
+    toward: Object.fromEntries(sim.toward || []),
   };
 }

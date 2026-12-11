@@ -535,6 +535,31 @@ Dagger, a plan of 226,000 h grows to 296,000 h drinking Battle Potions (T7) in e
 and to 249,000 h drinking them in dungeons alone (1.7 million): at some 50 s of work a potion, a potion for all
 runs of a dungeon costs more than it saves. Not done yet: spirit potions.
 
+WHAT A STEP ROLLS BY THE WAY IS CARRIED ALONG A CHAIN (byway.js byTheWay; chain.js `sim.toward`, a step's `won`,
+stepPlan's `made`; model.js `input.toward`; held.js). A chain plans its steps one by one, and each plan asked only
+for its own step. What its answer made beside that was thrown away: the first ore of a kind mined, the relics its
+tasks roll (1 in 100 a task), the pets and lucky tools its XP rolls, every drop of the mobs it kills, the cape of
+a level it reaches. An entry was the account's own only as a step of its own, at its full price. After 394 steps
+of a built route (6,567 h) the account owned 189 of the log's entries; a real account of 584,000 XP in all owns 165.
+The boosts those entries give (a tool's seconds off an action, the Collector's, a relic's) were missing from
+every step after, and that is the main reason the route's account was many times slower than accounts on the
+hiscores. Now every step's answer says what it makes of the units entries are won by (`made`, with the XP as the
+step pays it), byTheWay adds it up per entry in expected things (a chance's rolls by the chance, a count's units
+as they are, a pool's hits toward its next new member), and an entry is owned once the chain's rolls reach what
+it asks: one expected thing, or its count. A way that waits on another entry (the adept relic on the novice one)
+rolls from the moment that one is won, within one answer too (its rolls taken as made evenly over it). What is
+under way stands on the account (`sim.toward`) while the step is behind it, and every plan from there is told
+(`input.toward`): the entry's own step, and the plan of the rest, ask only for what is left of the one expected
+thing. A step in a list whose entry the steps before won by the way costs no hours.
+An ESTIMATE, and its direction: this is the mean course, the same reading one plan of everything has (a need is
+an expected count over all its columns). Luck has no memory: an account that rolled half an expected pet without
+one is as far from it as before, so the rolls it still pays for are more on average than the half counted here
+(for N rolls by the way at chance p, (1 - p)^N / p against 1/p - N): on the side of too few hours. An entry won
+within a step does not speed up that same step (too many hours, by a part of one step). An account as it is
+played has no `toward`: the XP it holds without the pet is gone (`gifts.heldXp`), as before. Not carried yet: a
+quest's rewards (its XP, lamps, gold and tool come only with the quest's own entry as a step), and the items a
+step makes beyond what it asks.
+
 THE FIRST CRAFTS ARE IN THE PLAN (plan.js planInput option `firsts`, planDefaults.firsts, rates.unpriced; model.js
 a recipe's `unit`; chain.js `crafted`). The log asks for the first craft of 383 recipes and the first finish of 61
 potions and soups; a plan used to leave all 444 out, as free. They are not small: expanded to what is not itself

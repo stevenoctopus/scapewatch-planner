@@ -8,8 +8,10 @@
 //
 // An ESTIMATE like order.js, rougher in one way and finer in another. Rougher: one programme may share work
 // between its phases (food made in one for the next, a level's XP paid by a later milestone's kills), a chain may
-// not, and it leaves out what a step leaves over (items made beyond the step, entries won by chance on the way):
-// each is on the side of too many hours. Finer: the levels the XP of a step gives count for every step after it and
+// not, and it leaves out the items a step makes beyond what it asks: each is on the side of too many hours. What a
+// step's answer rolls by the way is carried on (byway.js: the first of an action, a relic by its tasks, a pet by
+// its XP, a mob's drops by its kills; an entry is the account's own once the rolls of the chain reach one expected
+// thing, the mean course: on the side of too few hours). Finer: the levels the XP of a step gives count for every step after it and
 // for the rest, where order.js knows only the levels that are steps themselves.
 //
 // The damage of a step's kills pays XP whether the step asks for it or not: what the step's answer leaves unpaid
@@ -23,6 +25,7 @@ import { potionOf } from '../sim/potions.js';
 import { wear, suits } from '../sim/gear.js';
 import { allocateTalent } from '../sim/talents.js';
 import { PLAN } from '../sim/readings.js';
+import { byTheWay } from './byway.js';
 import { planInput, planRows, planWarm, grownCredits, tasksByKey, taskWorths, planDefaults, farHours, drinkAlways } from './plan.js';
 
 /**
@@ -46,6 +49,8 @@ export function poolDraw(sim, id, { luck = 1 } = {}) {
   return left[left.length - 1].id;
 }
 
+/** The resources an entry can be won by (bound/model.js unitResources). */
+const ROLLED = /^(?:action|gathered|craft|finish|lootRoll|chestRoll|scroll|task|run|reach|deposits|wave|kill|xp):/;
 const kindOf = step => (typeof step === 'string' ? 'entry' : step.craft !== undefined ? 'craft' : step.pool !== undefined ? 'pool' : step.talent !== undefined ? 'talent' : step.wear !== undefined ? 'wear' : step.drink !== undefined ? 'drink' : 'level');
 /** The items of a craft step: one item or, for a set made as one step, several. */
 export const craftsOf = step => [].concat(step.craft);
@@ -83,11 +88,15 @@ const nameOf = step => ({ entry: () => step, craft: () => craftsOf(step).join(' 
  * mob or dungeon at the edge of the account's strength does not fall out of its plans by the chance of a dry run.
  * A function is told it as its third argument.
  * Returns { hours, steps: [{ step, hours, xp: { skill: XP the step's answer pays }, tasks: { skill: tasks its answer
- * finishes }, took?: { item: what its answer took from the bank } }], rest (the hours of the plan
+ * finishes }, took?: { item: what its answer took from the bank }, won?: [entry id] (what the step wins by the way:
+ * byway.js; an entry at a level it reaches is among them) }], rest (the hours of the plan
  * of what is left once every step is behind the account; not solved and 0 with `rest` false) }. `grown`: the rest
  * with the lever credits its own tasks earn (plan.js grownCredits; `restToday` is then the rest with the pools of
  * its first day all the way: the two ends between which the rest lies). `restFar`: the hours of the rest that are
  * still at the floor's figures, not the account's own (plan.js farHours). The account of `sim` is left as it was.
+ * While a step is behind the account, `sim.toward` holds the rolls of the chain toward what is not won yet
+ * (Map(entry id → expected count); held.js heldOf hands it to every plan of that account: a chain planned from
+ * there goes on from it). A step in a list whose entry the steps before won by the way is a step of no hours.
  */
 export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wanted = true, luck = 1, reach = null, had = null, grown = false, probe = false, refused = null, memo = null } = {}) {
   const { G } = game, d = sim.d, skills = sim.account.skills, world = sim.log.world, byId = new Map(sim.log.entries.map(e => [e.id, e]));
@@ -100,16 +109,57 @@ export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wante
   // (the log's first craft or finish of an item: its entry)
   const firstOf = new Map();
   for (const e of sim.log.entries) for (const w of e.need.ways || []) if (w.from.of === 'craft' || w.from.of === 'finish') firstOf.set(w.from.item, e);
-  const behind = (step, xp, fn0, tasks = {}, took = {}, crafted = []) => {
-    // what the step crafted or finished is the log's first of it, where the account does not own that yet
-    const firsts = crafted.map(item => firstOf.get(item)).filter(e => e && !sim.book.owned.has(e.id));
-    const fn = firsts.reduce((inner, e) => () => { sim.book.owned.add(e.id); try { return withOwned(d, e, G.SHARD_SETS, inner); } finally { sim.book.owned.delete(e.id); } }, fn0);
+  const rollsOf = (made, toward, spent) => byTheWay(sim.log.entries, sim.book.owned, made, toward, { counted: id => sim.book.counted(id), readings, spent,
+    draw: (id, has) => poolDraw({ log: sim.log, book: { owned: has } }, id, { luck }) });
+  // the hits a pool's next new member takes as the account is (one, or more where a hit can land on an owned member)
+  const hitsOf = id => {
+    const w = (byId.get(id).need.ways || []).find(x => x.pool);
+    if (!w) return null;
+    if (!(w.open && readings[w.open] === 'any')) return { ['pool:' + w.pool.id]: 1 };
+    let total = 0, left = 0;
+    for (const e of sim.log.entries) for (const x of e.need.ways || []) if (x.pool && x.pool.id === w.pool.id) { total += x.pool.weight; if (!sim.book.owned.has(e.id)) left += x.pool.weight; }
+    return { ['pool:' + w.pool.id]: total / left };
+  };
+  const dropOf = id => (byId.get(id).need.ways || []).some(w => w.from.of === 'lootRoll') && world.items[id.split('/').at(-1)] ? id.split('/').at(-1) : null;
+  const byWay = new Set(); // the entries the steps behind the account won by the way
+  const behind = (step, xp, fn, tasks = {}, took = {}, crafted = [], made = {}, record = null) => {
     const was = Object.fromEntries(Object.keys(xp).map(skill => [skill, { ...skills[skill] }]));
     // the bank: what the step's answer took from it is gone, and a mob's drop won is in it (one of the item)
     const bank = new Map();
     const move = (item, n) => { if (!bank.has(item)) bank.set(item, sim.items.get(item)); const now = Math.max(0, (sim.items.get(item) || 0) + n); if (now > 0) sim.items.set(item, now); else sim.items.delete(item); };
     for (const [item, n] of Object.entries(took)) move(item, -n);
     const pools = sim.skillCredits, held = pools ? { shared: pools.shared, own: { ...pools.own } } : null;
+    let spent = {}; // (the hit of a pool that paid for the step's own member)
+    // what the step wins beside itself: the log's first craft of what it crafted or finished, what its answer rolled
+    // by the way (byway.js), and the entries at a level its XP reaches. Owned while `fn` runs, a drop in the bank
+    // and, where it is gear that suits the loadout better than what its slot wears, put on (gear.js suits)
+    const own = () => {
+      const has = id => sim.book.owned.has(id);
+      const firsts = crafted.map(item => firstOf.get(item)).filter(e => e && !has(e.id)).map(e => e.id);
+      for (const id of firsts) sim.book.owned.add(id);
+      const before = sim.toward, rolls = rollsOf(made, before || new Map(), spent);
+      const won = [...firsts, ...rolls.won];
+      for (const id of rolls.won) sim.book.owned.add(id);
+      const reached = a => (a.xp !== undefined ? skills[a.skill].xp + 1e-6 >= a.xp : skills[a.skill].level >= a.level);
+      for (const e of sim.log.entries) if (e.need.at && !has(e.id) && e.need.at.every(reached)) { sim.book.owned.add(e.id); won.push(e.id); }
+      if (record && won.length) record.won = won;
+      const worn = d.equipmentLoadouts;
+      sim.toward = rolls.toward;
+      for (const id of won) byWay.add(id);
+      try {
+        for (const id of rolls.won) {
+          const item = dropOf(id);
+          if (!item) continue;
+          move(item, 1);
+          if (suits(d, G, sim.loadout, item)) { if (d.equipmentLoadouts === worn) d.equipmentLoadouts = structuredClone(worn); wear(d, G, () => 1, sim.loadout, item, readings); }
+        }
+        return won.length ? withOwned(d, won.map(id => byId.get(id)), G.SHARD_SETS, fn) : fn();
+      } finally {
+        for (const id of won) { sim.book.owned.delete(id); byWay.delete(id); }
+        d.equipmentLoadouts = worn;
+        if (before === undefined) delete sim.toward; else sim.toward = before;
+      }
+    };
     const gained = () => {
       let levels = 0;
       for (const [skill, amount] of Object.entries(xp)) { const s = skills[skill], from = s.level; s.xp = Math.min(G.XP_HARD_CAP, s.xp + amount); s.level = levelAt(skill, s.xp, s.level); levels += s.level - from; }
@@ -118,17 +168,19 @@ export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wante
         pools.shared += levels * (G.TOTAL_CREDIT_PER_LEVEL_UP || 0);
         for (const [skill, n] of Object.entries(tasks)) if (skill in pools.own) pools.own[skill] += n * (G.INDIVIDUAL_CREDIT_PER_TASK_COMPLETE || 0);
       }
-      return fn();
+      return own();
     };
     try {
-      if (kind(step) === 'entry' || kind(step) === 'pool') {
+      // (an entry the steps before won by the way is behind the account already)
+      if ((kind(step) === 'entry' || kind(step) === 'pool') && !sim.book.owned.has(kind(step) === 'pool' ? step.got : step)) {
         const id = kind(step) === 'pool' ? step.got : step;
+        spent = hitsOf(id) || {};
         sim.book.owned.add(id);
         // (a mob's drop that is gear and suits the loadout better than what its slot wears is put on: gear.js suits)
-        const item = id.split('/').at(-1), worn = d.equipmentLoadouts, drop = (byId.get(id).need.ways || []).some(w => w.from.of === 'lootRoll');
-        if (drop && world.items[item]) move(item, 1);
+        const item = dropOf(id), worn = d.equipmentLoadouts;
+        if (item) move(item, 1);
         try {
-          if (drop && suits(d, G, sim.loadout, item)) { d.equipmentLoadouts = structuredClone(worn); wear(d, G, () => 1, sim.loadout, item, readings); }
+          if (item && suits(d, G, sim.loadout, item)) { d.equipmentLoadouts = structuredClone(worn); wear(d, G, () => 1, sim.loadout, item, readings); }
           return withOwned(d, byId.get(id), G.SHARD_SETS, gained);
         } finally { sim.book.owned.delete(id); d.equipmentLoadouts = worn; }
       }
@@ -176,16 +228,19 @@ export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wante
       // (`refused`: a step of a function that cannot be had is told, and the function is asked again for this place)
       at = key + '|' + JSON.stringify(taken);
       if (memo && memo.has(at)) { full = memo.get(at); break; }
+      // (an entry the steps before it won by the way: a step of no hours)
+      if (kind(taken) === 'entry' && byWay.has(taken)) { full = { hours: 0, xp: {}, tasks: {} }; break; }
       try {
         full = probe && kind(taken) === 'level' ? { hours: 0, xp: { [taken.skill]: Math.max(0, data.xpTable[taken.level] - skills[taken.skill].xp) }, tasks: {} } : stepPlan(game, data, sim, taken, { readings, had: got });
-        if (memo && !(probe && kind(taken) === 'level')) memo.set(at, { hours: full.hours, xp: full.xp, tasks: full.tasks, took: full.took, crafted: full.crafted, rates: full.rates ? { mobs: full.rates.mobs, raids: full.rates.raids, chaosSole: full.rates.chaosSole } : null });
+        if (memo && !(probe && kind(taken) === 'level')) memo.set(at, { hours: full.hours, xp: full.xp, tasks: full.tasks, took: full.took, crafted: full.crafted, made: full.made, rates: full.rates ? { mobs: full.rates.mobs, raids: full.rates.raids, chaosSole: full.rates.chaosSole } : null });
         break;
       } catch (e) { if (e.fault || !refused || Array.isArray(steps)) throw e; refused(i, step, e); }
     }
     const cost = { hours: full.hours, xp: full.xp, tasks: full.tasks, ...(full.took && Object.keys(full.took).length ? { took: full.took } : {}) }, r = full.rates;
     const next = r ? { mobs: { ...got.mobs, ...r.mobs }, raids: { ...got.raids, ...r.raids }, bands: [...new Set([...got.bands, ...(r.chaosSole || [])])] } : got;
-    out.push({ step, ...(taken !== step ? { got: taken.got } : {}), ...cost });
-    behind(taken, cost.xp, () => go(i + 1, next, at), cost.tasks, cost.took, full.crafted);
+    const record = { step, ...(taken !== step ? { got: taken.got } : {}), ...cost };
+    out.push(record);
+    behind(taken, cost.xp, () => go(i + 1, next, at), cost.tasks, cost.took, full.crafted, full.made, record);
   };
   go(0, had || { mobs: {}, raids: {}, bands: [] });
   return { hours: out.reduce((t, s) => t + s.hours, 0) + rest, steps: out, rest, ...(far !== undefined ? { restFar: far } : {}), ...(today !== undefined ? { restToday: today } : {}) };
@@ -211,7 +266,8 @@ export function stepCost(game, data, sim, step, opts = {}) {
 }
 
 /**
- * stepCost's answer in full, for whoever plays the step: { hours, xp, model (the step's programme: bound/model.js),
+ * stepCost's answer in full, for whoever plays the step: { hours, xp, made ({ resource: what the answer makes of the
+ * units entries are won by, with the XP as the step pays it }: for byway.js), model (the step's programme: bound/model.js),
  * rates (plan.js currentRates), x (Map column id → amount), worth({ makes, uses }) (the hours of the step that so
  * much, made or used now, is worth at the answer's prices), whole (the hours in `hours` beyond the answer's: the
  * rest of the walk to the next whole number of tasks) }; model, rates, x and worth are null for a talent.
@@ -237,7 +293,7 @@ export function stepPlan(game, data, sim, step, { readings = PLAN, luck = 1, spe
       const level = skills[step.tree] ? skills[step.tree].level : 1, held = (d.raidTrees && d.raidTrees[step.tree] && d.raidTrees[step.tree].allocated) || [];
       const check = game.modules.RaidTreeEffects.validateAllocate(step.tree, step.talent, held, level);
       if (!check.ok) throw new Error('chain: ' + label + ' cannot be allocated when its step comes (' + check.reason + ')');
-      return { hours: 0, whole: 0, xp: {}, tasks: {}, model: null, rates: null, x: null, worth: null };
+      return { hours: 0, whole: 0, xp: {}, tasks: {}, made: {}, model: null, rates: null, x: null, worth: null };
     }
     // gear put on: no hours, but the account must own it by now (an entry that gives the item, or the item held)
     if (k === 'wear') {
@@ -248,7 +304,7 @@ export function stepPlan(game, data, sim, step, { readings = PLAN, luck = 1, spe
       const worn = d.equipmentLoadouts;
       try { d.equipmentLoadouts = structuredClone(worn); wear(d, game.G, () => 1, onOf(step), step.wear, readings); }
       catch (e) { throw new Error('chain: ' + label + ': ' + e.message.replace(/^gear: /, '')); } finally { d.equipmentLoadouts = worn; }
-      return { hours: 0, whole: 0, xp: {}, tasks: {}, model: null, rates: null, x: null, worth: null };
+      return { hours: 0, whole: 0, xp: {}, tasks: {}, made: {}, model: null, rates: null, x: null, worth: null };
     }
     if (k === 'level') {
       if (!skills[step.skill] || !(data.xpTable[step.level] >= 0)) throw new Error('chain: no level ' + name(step));
@@ -325,6 +381,14 @@ export function stepPlan(game, data, sim, step, { readings = PLAN, luck = 1, spe
     // what the answer crafts or finishes at least once: the log's first craft of each is had with the step
     const crafted = [];
     for (const [id, n] of r.x) if (id.startsWith('craft:') && n >= 1 - 1e-6) crafted.push(id.slice(6));
-    return { hours: r.hours + whole / 3600, whole: whole / 3600, xp, tasks: done, took, crafted, model: economy, rates, x: r.x, worth: worth(economy, r.rowPrices) };
+    // what the answer rolls by the way (byway.js): the units it makes that entries are won by, and the XP it pays
+    const rolls = {};
+    for (const [id, n] of r.x) if (n > 1e-9) for (const [res, v] of Object.entries(columns.get(id).makes || {})) if (ROLLED.test(res)) rolls[res] = (rolls[res] || 0) + n * v;
+    {
+      let more = 0;
+      for (const skill of Object.keys(skills)) { more += (xp[skill] || 0) - (rolls['xp:' + skill] || 0); if (xp[skill]) rolls['xp:' + skill] = xp[skill]; else delete rolls['xp:' + skill]; }
+      if (rolls['xp:any'] !== undefined) rolls['xp:any'] = Math.max(0, rolls['xp:any'] + more);
+    }
+    return { hours: r.hours + whole / 3600, whole: whole / 3600, xp, tasks: done, took, crafted, made: rolls, model: economy, rates, x: r.x, worth: worth(economy, r.rowPrices) };
   }
 }

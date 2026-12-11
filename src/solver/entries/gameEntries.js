@@ -137,7 +137,7 @@ export function unlocks(d, entry) {
 }
 
 /**
- * Try `entry` on the account: it is owned (and counted) while `fn` runs, and the client copy `d` is as it was
+ * Try `entry` (or a list of entries, all at once) on the account: it is owned (and counted) while `fn` runs, and the client copy `d` is as it was
  * afterwards, also when `fn` throws. Returns what `fn` returns.
  */
 export function withOwned(d, entry, sets, fn) {
@@ -145,8 +145,9 @@ export function withOwned(d, entry, sets, fn) {
   d.unlocks = structuredClone(was.unlocks); d.pets = structuredClone(was.pets); d.capes = structuredClone(was.capes);
   d.collections = structuredClone(was.collections); d.quests.completed = [...was.completed];
   try {
-    own(d, entry, sets);
-    d.collectionsCount = (was.count || 0) + 1;
+    const all = [].concat(entry);
+    for (const e of all) own(d, e, sets);
+    d.collectionsCount = (was.count || 0) + all.length;
     return fn();
   } finally {
     d.unlocks = was.unlocks; d.pets = was.pets; d.capes = was.capes; d.collections = was.collections; d.quests.completed = was.completed; d.collectionsCount = was.count;

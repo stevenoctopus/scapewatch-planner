@@ -125,7 +125,7 @@ export function gameBoundInput(game, data, { total, log, held = null, best: rate
     reducer: special('slay_double'), extender: special('slay_skip'),
     panel: best.panel,
   };
-  return { entries, counted: (held && held.counted) || {}, activities, chests, encounters, raids, endless, quests, best, gifts: g, xpForLevel, rules, xpLedger: ledger };
+  return { entries, counted: (held && held.counted) || {}, toward: (held && held.toward) || {}, activities, chests, encounters, raids, endless, quests, best, gifts: g, xpForLevel, rules, xpLedger: ledger };
 }
 
 /**
