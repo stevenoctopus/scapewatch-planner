@@ -11,7 +11,8 @@
 //                      ctx is what a way's feat or curve asks about: { ms, wave, deposits }, and for a run the
 //                      share of the party's damage that was the account's own: { share }.
 //                      An action may say which loot row it drew, { row }: ways that are a row of the loot table
-//                      (way.row, with way.sub the share inside the row) then follow that draw.
+//                      (way.row, with way.sub the share inside the row) then follow that draw. A further item
+//                      of the same action (a double gather) is { row, again: true }: only row ways are drawn.
 //   gain(skill, xp)    one XP gain of that size
 //   reach(read)        check the thresholds; read(skill) → { level, xp }
 // Each returns the ids of the entries the event gave.
@@ -78,6 +79,7 @@ export function logbook(entries, { uniform, curve, readings = {} } = {}) {
         // a pool whose pick is read as 'any' keeps its owned members: a hit can land on one of them
         const any = way.pool && way.open && readings[way.open] === 'any';
         if ((owned.has(entry.id) && !any) || seen.has(entry.id) || got.includes(entry.id)) continue;
+        if (ctx.again && way.row === undefined) continue; // one more item of the same unit: only its own row is drawn again
         if (way.pool) { (pools.get(way.pool.id) || pools.set(way.pool.id, []).get(way.pool.id)).push({ entry, way }); continue; }
         seen.add(entry.id);
         if (way.count) { // certain at its count of units

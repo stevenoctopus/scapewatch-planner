@@ -348,9 +348,12 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
         const food = !died && eating({ maxHp: d.getEffectiveMaxHP() }, sim.clock);
         if (food && food.wants(sim.vitals) && sim.clock >= (sim.vitals.biteReady || 0) - 1e-9 && food.take(sim.vitals) > 0) sim.vitals.biteReady = sim.clock + food.cooldown;
       }
-      for (const drawn of c.rows) {
+      // the successful actions of the cooldown: a double gather is one action that gives two items, so what the
+      // action rolls of itself is rolled once an action, and each further item only follows its own row
+      const actions = act.input ? c.rows.length : c.failed ? 0 : lucky ? 2 : 1;
+      for (const [i, drawn] of c.rows.entries()) {
         const row = drawn === 'gold_jackpot' ? 'gold' : drawn; // the log knows one gold
-        won.push(...account.took(book.roll(unit, { row })));
+        won.push(...account.took(book.roll(unit, { row, again: i >= actions })));
         if (row === null) continue;
         if (act.input) { keep(row); continue; }
         // gold and scrap coins come as amounts (gold.js): Plunder's by its tier and row, Bard's as rule bard.gold is read

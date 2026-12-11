@@ -175,7 +175,9 @@ values, each tied to its registered rule.
   entry pays.
 - `logbook.js` which entries are owned and what each event rolls: loot rolls, chest rolls, runs with their feats,
   counts, chains, pools, XP gains (pets and lucky tools) and thresholds (capes). An action that names the loot row
-  it drew stamps that row's entry without a second roll.
+  it drew stamps that row's entry without a second roll. What an action rolls of itself (the Thief's Gauntlets of
+  a Plunder tier, `plunder.gauntlets`) is rolled once a successful action: the second item of a double gather
+  only follows its own loot row.
 - `skilling.js` one cooldown of an activity: time, success chance and double gather asked of the client code for the
   account as it stands, XP unrounded as the server adds it (`xp.rounding`), one loot row per item, Lucky tasks.
 - `play.js` the state: clock, account, log, items. The account's skills are the object the client copy reads, and

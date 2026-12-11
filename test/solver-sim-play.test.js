@@ -193,3 +193,32 @@ test('the real game: fishing shrimp from a fresh account to level 10', t => {
   assert.ok(cooldowns >= data.xpTable[10] / xp && cooldowns <= data.xpTable[10] / (0.6 * xp), 'cooldowns ' + cooldowns);
   assert.ok(seconds > cooldowns * 9.5 && seconds <= cooldowns * 10);
 });
+
+test('a double gather is one successful action: what the action rolls of itself (a way with no loot row: the Thief\'s Gauntlets of a tier) is rolled once, each item still follows its own row (rule plunder.gauntlets)', () => {
+  const d = client();
+  d.doubleGatherOrSaveFor = () => 1; // every success gathers two
+  const gloves = { id: 'thief/gloves', section: 'thief', group: 'fish', itemId: 'gloves', need: { ways: [{ from: { of: 'action', skill: 'fish', tier: 0 }, chance: 0.5 }] } };
+  const lobster = { id: 'skilling_gather/fish/raw_lobster', section: 'skilling_gather', group: 'fish', itemId: 'raw_lobster',
+    need: { ways: [{ from: { of: 'action', skill: 'fish', activity: 'raw_crab' }, chance: 0.01, row: 'raw_lobster' }] } };
+  // draws: the success (0.1), the double (0.1), the two rows (0.5 a crab, 0.995 a lobster), then the action's own
+  // roll (0.9: no gloves); whatever is drawn after that would hit (0.1)
+  const draws = [0.1, 0.1, 0.5, 0.995, 0.9];
+  const sim = newSim({
+    G, d, skills: ['fish', 'life', 'luck'], xpTable: { 1: 0, 2: 30, 3: 100, 4: 300, 5: 900 },
+    activities: new Map([['fish/raw_crab', crab]]), entries: [gloves, lobster], uniform: () => (draws.length ? draws.shift() : 0.1),
+  });
+  const r = sim.act('fish/raw_crab');
+  assert.deepEqual([r.rows, sim.items.get('raw_crab'), sim.items.get('raw_lobster')], [['raw_crab', 'raw_lobster'], 1, 1]);
+  // the second item's row is followed (the lobster's entry), and the gloves are not rolled a second time for it
+  assert.deepEqual(r.entries, ['skilling_gather/fish/raw_lobster']);
+  assert.equal(sim.book.owned.has('thief/gloves'), false);
+  // a Lucky cooldown is two actions: the action's own roll twice, however many items they gather
+  const twice = [0.1, 0.5, 0.1, 0.5, 0.5, 0.5, 0.9, 0.9];
+  const lucky = newSim({
+    G, d, skills: ['fish', 'life', 'luck'], xpTable: { 1: 0, 2: 30, 3: 100, 4: 300, 5: 900 },
+    activities: new Map([['fish/raw_crab', crab]]), entries: [gloves], uniform: () => (twice.length ? twice.shift() : 0.1),
+  });
+  const c = lucky.act('fish/raw_crab', { lucky: true });
+  assert.equal(c.rows.length, 4);
+  assert.equal(lucky.book.owned.has('thief/gloves'), false); // (two rolls missed at 0.9; a third or fourth would have hit)
+});
