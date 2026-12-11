@@ -16,6 +16,7 @@
 //     worn on the loadout the account fights with. No other gear is taken off or chosen.
 import { boundModel } from '../bound/model.js';
 import { solveEconomy, worth } from '../bound/economy.js';
+import { faulted } from '../lp/lp.js';
 import { withOwned } from '../entries/index.js';
 import { crafting } from '../sim/craft.js';
 import { wear } from '../sim/gear.js';
@@ -106,7 +107,7 @@ export function orderPlan(game, data, sim, order, { readings = PLAN, cache = nul
   const economy = phased({ resources, needs }, phases);
   let r;
   try { r = solveEconomy(economy); }
-  catch (e) { throw new Error('order: ' + order.flat().map(name).join(', ') + ' cannot be had in that order as the account is now (' + e.message + ')'); }
+  catch (e) { throw faulted(new Error('order: ' + order.flat().map(name).join(', ') + ' cannot be had in that order as the account is now (' + e.message + ')'), e); }
   const out = phases.map((p, k) => ({ hours: 0, due: k < order.length ? order[k] : [] }));
   const columnOf = phases.map(p => new Map(p.columns.map(c => [c.id, c]))), last = phases.length - 1;
   // what each phase makes of each thing in the answer, and the answer's amounts of the first phase under their own names

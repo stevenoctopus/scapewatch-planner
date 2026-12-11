@@ -66,7 +66,7 @@ export function orderSearch(game, data, sim, steps, { readings, ...options } = {
   const cache = new Map(); // the phase models, shared by the orders of this search
   const hoursOf = order => {
     try { return orderPlan(game, data, sim, order.map(step => [step]), { cache, ...(readings ? { readings } : {}) }).hours; }
-    catch (e) { if (/^order: /.test(e.message)) return Infinity; throw e; }
+    catch (e) { if (/^order: /.test(e.message) && !e.fault) return Infinity; throw e; }
   };
   return improveOrder(steps, hoursOf, options);
 }

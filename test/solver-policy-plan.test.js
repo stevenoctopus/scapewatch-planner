@@ -1345,4 +1345,9 @@ test('real game: a plan uses a Barter panel up by its trades: sold to its best s
   const without = planOf(g, data, sim, { inputs: true, queue: false, trades: false });
   assert.equal(without.rates.panel.ways, undefined);
   assert.ok(plan.hours < without.hours - 100, plan.hours + ' against ' + without.hours);
+  // what is planned to be had now (`now`: a step of a chain) sells panels too, where it counts what things take:
+  // the ways are the account's own. Where it does not, a panel would pay its XP for nothing, and there is none.
+  const step = { now: true, only: [], crafts: [], quests: [], spent: true };
+  assert.deepEqual(boundModel(planInput(g, data, sim, { ...step, inputs: true }).input).columns.filter(c => c.id.startsWith('panel')).map(c => c.id), ['panel:sell', 'panel:sell:resource']);
+  assert.equal(planInput(g, data, sim, step).input.rules.panel, null);
 });

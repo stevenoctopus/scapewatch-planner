@@ -16,6 +16,7 @@
 // is paid to the skill the account's XP toggle is on (sim.train), as the simulator would.
 import { boundModel } from '../bound/model.js';
 import { solveEconomy, worth } from '../bound/economy.js';
+import { orElse, faulted } from '../lp/lp.js';
 import { withOwned } from '../entries/index.js';
 import { crafting, finishing } from '../sim/craft.js';
 import { potionOf } from '../sim/potions.js';
@@ -168,7 +169,7 @@ export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wante
         full = probe && kind(taken) === 'level' ? { hours: 0, xp: { [taken.skill]: Math.max(0, data.xpTable[taken.level] - skills[taken.skill].xp) }, tasks: {} } : stepPlan(game, data, sim, taken, { readings, had: got });
         if (memo && !(probe && kind(taken) === 'level')) memo.set(at, { hours: full.hours, xp: full.xp, tasks: full.tasks, took: full.took, crafted: full.crafted, rates: full.rates ? { mobs: full.rates.mobs, raids: full.rates.raids, chaosSole: full.rates.chaosSole } : null });
         break;
-      } catch (e) { if (!refused || Array.isArray(steps)) throw e; refused(i, step, e); }
+      } catch (e) { if (e.fault || !refused || Array.isArray(steps)) throw e; refused(i, step, e); }
     }
     const cost = { hours: full.hours, xp: full.xp, tasks: full.tasks, ...(full.took && Object.keys(full.took).length ? { took: full.took } : {}) }, r = full.rates;
     const next = r ? { mobs: { ...got.mobs, ...r.mobs }, raids: { ...got.raids, ...r.raids }, bands: [...new Set([...got.bands, ...(r.chaosSole || [])])] } : got;
@@ -186,7 +187,7 @@ export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wante
  * builder that looks again and again at candidates behind long gates of levels (build.js).
  */
 export function chainCan(game, data, sim, steps, { readings = PLAN, luck = 1, had = null, memo = null } = {}) {
-  try { chainPlan(game, data, sim, steps, { readings, luck, had, rest: false, probe: true, memo }); return true; } catch { return false; }
+  return orElse(() => { chainPlan(game, data, sim, steps, { readings, luck, had, rest: false, probe: true, memo }); return true; }, () => false);
 }
 
 /**
@@ -270,7 +271,7 @@ export function stepPlan(game, data, sim, step, { readings = PLAN, luck = 1, spe
     let r;
     const economy = { resources: model.resources, columns: model.columns, needs };
     try { r = solveEconomy(economy, { active: planRows(game) }); }
-    catch (e) { throw new Error('chain: ' + label + ' cannot be had as the account is when its step comes (' + e.message + ')'); }
+    catch (e) { throw faulted(new Error('chain: ' + label + ' cannot be had as the account is when its step comes (' + e.message + ')'), e); }
     if (r.status !== 'optimal' || (r.omitted && r.omitted.length)) throw new Error('chain: ' + label + ' cannot be had as the account is when its step comes');
     const columns = new Map(model.columns.map(c => [c.id, c])), xp = {};
     for (const [id, n] of r.x) for (const skill of Object.keys(skills)) { const made = (columns.get(id).makes || {})['xp:' + skill]; if (made) xp[skill] = (xp[skill] || 0) + n * made; }

@@ -1517,6 +1517,23 @@ value read 46,981 h, so three quarters of the gain do not hang on the unknown va
 to 296,797 h (its panels pay too little to be traded, and their XP is no longer free); a new account the same.
 Not in it: buying to use up a panel with no sell row, Trader's Charm, choosing the row by what its items cost
 the plan and not by gold alone, the one piece of a kind a sale leaves, and the Barter level a panel was rolled at.
+A step of a chain (a plan of what is had now) sells panels too, where it counts what things take: the ways are the
+account's own. (It had no panel at first, so a step that costs gold made it the slow way while the plan around it
+sold panels.) The builder's tests run without the queue, where a plan has its tasks, and so its panels and their
+gold, for nothing: there the Chaos body gains 41 hours less than its step costs (5 hours more before the sales);
+with the queue, as a route is built, it gains 1,655 h of 28,176 (an estimate), and its test runs with the queue.
+A SOLVE THAT LOSES ITS ACCURACY IS TAKEN UP AGAIN (lp.js solveLP, result `again`; orElse, faulted; economy.js). FAULT
+found 2026-12-11 on the step plan of the Chaos body: one of its programmes (708 rows, 1,848 columns, kept with the
+project's data as solver/lp-lost-accuracy-1.json) came to a corner where a row stood a little below nothing,
+within what a rebuilt table lets pass; every pivot from there made it stand lower, every rebuild sent the solve
+back, and after 60 of those it threw "lost its accuracy". The builder took the error for "cannot be had" and the
+candidate fell out of the table without a word. Now (1) the solve is taken up again from the corner it had
+reached, as from a basis given: the rows below nothing give their place to their twins and phase 1 mends them
+(once, on that programme; the answer is proven as any other); (2) an error of the solver is marked (`fault`) and
+no search takes it for an answer about the plan: chain.js, build.js, follow.js, milestones.js, order.js and
+search.js throw it on, so a builder stops where it used to drop the candidate; (3) the rounds of one solve (the
+rows let in as they break) begin each from the round before also where the caller keeps no answers: the Chaos
+body step plan, 112 rounds, 125,800 pivots to 19,300 and 82 s to 33 s, the same hours.
 XP EARNED ONLY ON WHAT THE ACCOUNT DOES (model.js `best.earned`, `both`; plan.js planInput). FAULT fixed
 2026-12-10, the third of the kind and by far the biggest: a mob the account does not beat and a dungeon it does
 not clear were in every plan at the floor's time WITH their XP, their damage and their tasks. So the Delve cape

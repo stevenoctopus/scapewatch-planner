@@ -87,7 +87,7 @@ export function milestones(game, data, sim, plan, { only = null, readings = PLAN
 export function byReturn(game, data, sim, list, { readings = PLAN } = {}) {
   const out = list.map(m => {
     let cost = Infinity;
-    try { cost = planOf(game, data, sim, { readings, only: [m.id] }).hours; } catch { /* not as the account is now */ }
+    try { cost = planOf(game, data, sim, { readings, only: [m.id] }).hours; } catch (e) { if (e.fault) throw e; /* not as the account is now */ }
     return { ...m, cost, ratio: cost < Infinity && cost > 0 ? m.saved / cost : 0 };
   });
   return out.sort((a, b) => b.ratio - a.ratio);

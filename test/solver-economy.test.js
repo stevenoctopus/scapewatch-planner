@@ -221,6 +221,9 @@ test('rows that seldom hold anything up (a resource with `lazy`) are left out of
   // the set carried on: one solve; and the prices of the smaller programme prove the floor of the whole one
   assert.equal(solveEconomy(model, { active }).solves, 1);
   near(solveEconomy(model, { prices: first.rowPrices }).hours, 15);
+  // a round begins from the answer of the round before, whether the caller keeps answers (`warm`) or not; a solve
+  // in one round with no answer kept begins from nothing
+  assert.deepEqual([first.warmed, full.warmed, solveEconomy(model, { active }).warmed], [true, false, false]);
 });
 
 test('a solve can begin from the answer of a solve before (`warm`, kept by the caller): by the names of its columns and rows, so a programme with other columns or rows begins from what the two share', () => {

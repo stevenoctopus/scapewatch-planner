@@ -102,12 +102,14 @@ export function solveEconomy({ resources, columns, needs }, { prices, active = n
   // columns ('c:' + id) and rows ('s:' + key the surplus or slack, 'u:' + key the unit column), `keys` the row keys
   // of that programme. A solve begins from the names this programme has too, each row the programme before did not
   // have on its own unit column (lp.js `warm`: what is then no basis here is mended there), and leaves its own
-  // answer's names there.
+  // answer's names there. With no such object the rounds of this solve (see `active`) still begin each from the
+  // round before: the answers are kept for the length of the solve.
+  const kept = warm || {};
   const named = () => {
-    if (!warm || !warm.basis) return null;
+    if (!kept.basis) return null;
     const n = columns.length, m = rows.length, col = new Map(columns.map((c, j) => [c.id, j])), rowAt = new Map(rowKeys.map((k, i) => [k, i]));
     const out = [], stood = new Uint8Array(m);
-    for (const name of warm.basis) {
+    for (const name of kept.basis) {
       const kind = name[0], id = name.slice(2);
       if (kind === 'c') { if (col.has(id)) out.push(col.get(id)); continue; }
       const i = rowAt.get(id);
@@ -115,14 +117,14 @@ export function solveEconomy({ resources, columns, needs }, { prices, active = n
     }
     // (a row the programme before did not have stands on its own unit column; where that still does not make one
     // column a row, lp.js mends it)
-    if (warm.keys) for (let i = 0; i < m; i++) if (!stood[i] && !warm.keys.has(rowKeys[i])) out.push(n + m + i);
+    if (kept.keys) for (let i = 0; i < m; i++) if (!stood[i] && !kept.keys.has(rowKeys[i])) out.push(n + m + i);
     return out.length ? out : null;
   };
   const names = basis => { const n = columns.length, m = rows.length; return basis.map(j => (j < n ? 'c:' + columns[j].id : j < n + m ? 's:' + rowKeys[j - n] : 'u:' + rowKeys[j - n - m])); };
   let lp, solves = 0, pivots = 0;
   for (;;) {
     lp = solveLP(problem, { ...(every ? { every } : {}), warm: named() }); solves++; pivots += lp.pivots || 0;
-    if (warm && lp.status === 'optimal') { warm.basis = names(lp.basis); warm.keys = new Set(rowKeys); }
+    if (lp.status === 'optimal') { kept.basis = names(lp.basis); kept.keys = new Set(rowKeys); }
     if (lp.status !== 'optimal') throw new Error('economy: the programme is ' + lp.status + ' (a need that the columns cannot meet, or a column that makes time)');
     // the rows left out that this answer breaks come in, and it is solved again; an answer that breaks none of
     // them is the answer of the whole programme (it is allowed there, and no answer of the whole is cheaper)

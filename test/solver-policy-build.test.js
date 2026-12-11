@@ -351,11 +351,16 @@ test('real game: the Chaos pieces above what is worn are candidates (`chaos`) on
   for (const k of Object.keys(sim.account.skills)) sim.account.addXp(k, data.xpTable[g.G.maxLevelFor(k)] - sim.account.skills[k].xp);
   for (const id of ['fell_starfallen_dagger', 'starfallen_platebody']) { sim.items.set(id, 1); sim.equip(sim.loadout, id); }
   Object.assign(sim.vitals, { hp: sim.d.getEffectiveMaxHP(), spirit: sim.d.getEffectiveMaxSpirit() }); sim.touch();
-  const built = chainBuild(g, data, sim, { only: [], skills: [], chaos: true, most: 1 });
-  // the Chaos body is the one piece to look at: the dagger lacks its Ancient gem (and no God piece: no Chaos piece is worn)
-  assert.deepEqual(built.steps.map(s => s.step), [{ craft: ['chaos_starfallen_platebody'] }]);
-  assert.ok(built.steps[0].gain > 0 && built.steps[0].rate > 0 && built.steps[0].hours > 1, JSON.stringify(built.steps[0]));
-  assert.equal(sim.d.equipmentLoadouts[sim.loadout].body, 'starfallen_platebody'); // (the account is left as it was)
+  // (with the queue, as a route is built: without it a plan has its tasks, and so its Barter panels and their gold,
+  // for nothing, and the body gains no more than its step costs: 41 hours less, measured 2026-12-11)
+  planDefaults.queue = true;
+  try {
+    const built = chainBuild(g, data, sim, { only: [], skills: [], chaos: true, most: 1 });
+    // the Chaos body is the one piece to look at: the dagger lacks its Ancient gem (and no God piece: no Chaos piece is worn)
+    assert.deepEqual(built.steps.map(s => s.step), [{ craft: ['chaos_starfallen_platebody'] }]);
+    assert.ok(built.steps[0].gain > 100 && built.steps[0].rate > 0 && built.steps[0].hours > 1, JSON.stringify(built.steps[0]));
+    assert.equal(sim.d.equipmentLoadouts[sim.loadout].body, 'starfallen_platebody'); // (the account is left as it was)
+  } finally { planDefaults.queue = false; }
   // with `only` and no word of Chaos pieces, none is looked at
   assert.deepEqual(chainBuild(g, data, sim, { only: [], skills: [], most: 1 }).steps, []);
 });

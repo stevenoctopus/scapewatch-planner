@@ -2,7 +2,9 @@
 // turns row prices into a proven lower bound.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { solveLP, checkBound } from '../src/solver/lp/lp.js';
+import { readFileSync, existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { solveLP, checkBound, orElse, faulted } from '../src/solver/lp/lp.js';
 
 const near = (a, b, eps = 1e-7) => assert.ok(Math.abs(a - b) <= eps * Math.max(1, Math.abs(b)), a + ' is not ' + b);
 const row = (coefs, op, b) => ({ a: coefs.map((v, j) => [j, v]).filter(([, v]) => v !== 0), op, b });
@@ -219,4 +221,29 @@ test('random programmes changed a little: begun from the answer before, the solv
   }
   // (such a basis is used whether its corner is still feasible or not, and from most the solve is shorter)
   assert.ok(all >= 40 && warmed >= 0.95 * all && fewer >= 0.6 * all, [all, warmed, fewer].join());
+});
+
+// A programme of a real plan (numbers only: 708 rows, 1,848 columns), kept with the project's data and not in this
+// repository: the solve from nothing lost its accuracy on it. The test skips where the file is missing.
+const LOST = join(process.env.SW_SOLVER_DATA || '/mnt/project-files/data/solver', 'lp-lost-accuracy-1.json');
+test('real plan: a solve that loses its accuracy is taken up again from the corner it reached, mended (`again` says how often), and comes through with its proof', { skip: existsSync(LOST) ? false : 'no ' + LOST }, () => {
+  const problem = JSON.parse(readFileSync(LOST, 'utf8'));
+  const r = solveLP(problem);
+  assert.equal(r.status, 'optimal');
+  assert.ok(r.again >= 1, 'again ' + r.again);
+  // the answer is allowed (every row kept) and proven: no feasible x costs less than `bound`
+  assert.ok(r.slack.every((s, i) => { const { op, b } = problem.rows[i], tol = 1e-6 * (1 + Math.abs(b)); return op === '>=' ? s >= -tol : op === '<=' ? s <= tol : Math.abs(s) <= tol; }));
+  near(r.bound, r.value, 1e-6);
+  // a solve that never loses it is taken up no time
+  assert.equal(solveLP({ cost: [2, 3], rows: [row([1, 2], '>=', 8), row([3, 1], '>=', 9)] }).again, 0);
+});
+
+test('an answer that is none ("cannot be had") is told from a fault of the solver (orElse): the first has a value to stand for it, the second is thrown on, through an error made of it too (faulted)', () => {
+  assert.equal(orElse(() => 7, () => Infinity), 7);
+  assert.equal(orElse(() => { throw new Error('chain: cannot be had'); }, e => e.message.length), 20);
+  const fault = Object.assign(new Error('lp: the simplex lost its accuracy'), { fault: true });
+  assert.throws(() => orElse(() => { throw fault; }, () => Infinity), /lost its accuracy/);
+  // an error made of another carries what the other was
+  assert.throws(() => orElse(() => { throw faulted(new Error('chain: x cannot be had (' + fault.message + ')'), fault); }, () => Infinity), /chain: x cannot be had/);
+  assert.equal(orElse(() => { throw faulted(new Error('chain: y'), new Error('economy: the programme is infeasible')); }, () => Infinity), Infinity);
 });

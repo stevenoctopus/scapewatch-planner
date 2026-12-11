@@ -28,6 +28,7 @@ import { planOf, currentRates, heldReach, hadReach, farHours, masterLevel, fortr
 import { strengthFor, clearFor, bandFor, fortressFor, fortressTarget, fortressDoes } from './strength.js';
 import { milestones } from './milestones.js';
 import { chainPlan, poolDraw, craftsOf, chainCan } from './chain.js';
+import { orElse } from '../lp/lp.js';
 import { suits } from '../sim/gear.js';
 import { fightSheet } from '../sim/fight.js';
 import { finishing } from '../sim/craft.js';
@@ -203,7 +204,7 @@ export function gatesOf(game, data, sim, id, { reach = 1e6, readings = PLAN, had
   const stepsOf = found => [...['mine', 'smith'].flatMap(skill => (found.set.length ? rungs(sim, skill, found.level) : [])), ...FOOD.flatMap(skill => (found.fed ? rungs(sim, skill, found.fed) : [])),
     ...found.set.map(craft => ({ craft })), ...(found.rares || []).map(r => ({ pool: r.pool, until: r.id })), ...(found.drinks || []).map(drink => ({ drink, needed: true })), ...found.need.steps.flatMap(s => rungs(sim, s.skill, s.level))];
   const hoursOf = found => {
-    try { return chainPlan(game, data, sim, walker(sim, stepsOf(found)), { readings, luck, had, rest: false }).hours; } catch { return Infinity; }
+    return orElse(() => chainPlan(game, data, sim, walker(sim, stepsOf(found)), { readings, luck, had, rest: false }).hours, () => Infinity);
   };
   const cheapest = options => options.map(found => ({ found, hours: hoursOf(found) })).reduce((best, o) => (o.hours < best.hours ? o : best)).found;
   // what stands before a mob or a dungeon: find(wearing) is strength.js' answer in what the account wears (null) or
@@ -531,8 +532,8 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
       if (best && best.steps.length === 1 && !x.key.startsWith('kill:')) break;
       const steps = gates(x.entry).filter(step => !passed(step));
       if (!steps.length) continue;
-      let hours;
-      try { hours = chainPlan(game, data, sim, walker(sim, steps), { readings, luck, had, rest: false }).hours; } catch { continue; }
+      const hours = orElse(() => chainPlan(game, data, sim, walker(sim, steps), { readings, luck, had, rest: false }).hours, () => null);
+      if (hours === null) continue;
       if (!best || hours < best.hours) best = { entry: x.entry, steps, hours };
     }
     return best;
@@ -650,7 +651,7 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
         const r = chainPlan(game, data, sim, next, { readings, reach: held, had, memo });
         c.gain = plan.hours - r.hours; c.hours = r.hours - r.rest;
         c.rate = c.hours > 0 ? c.gain / c.hours : c.gain > 0 ? Infinity : 0;
-      } catch (e) { c.gain = 0; c.rate = -Infinity; } // not to be had as the account is
+      } catch (e) { if (e.fault) throw e; c.gain = 0; c.rate = -Infinity; } // not to be had as the account is (a fault of the solver is no such answer: lp.js orElse)
     };
     // a pool: the next new member is luck's, so its gain is the mean over the members left, each by its share of
     // their weight: the fall of the chain with that member taken (measured for the members worth looking at, once,
@@ -669,7 +670,7 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
             const r = chainPlan(game, data, sim, next, { readings, luck, reach: held, had, memo });
             m.gain = plan.hours - r.hours; m.hours = r.hours - r.rest;
             if (c.band) m.gain = Math.max(0, m.gain);
-          } catch (e) { m.gain = 0; m.hours = Infinity; }
+          } catch (e) { if (e.fault) throw e; m.gain = 0; m.hours = Infinity; }
         }
         gain += m.gain * left.find(x => x.id === m.id).weight / total;
         if (m.hours < Infinity) { hours += m.hours; n++; }

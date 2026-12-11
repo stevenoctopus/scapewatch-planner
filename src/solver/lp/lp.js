@@ -24,6 +24,7 @@ const EPS = 1e-9;      // a reduced cost or pivot smaller than this is zero
 const STALL = 40;      // degenerate pivots in a row before Bland's rule takes over
 const PIVOT = 1e-7;    // a pivot should be at least this share of the largest entry of its column
 const NUDGE = 1e-9;    // the push on a scaled right-hand side that breaks ties between bases (see below)
+const AGAIN = 12;      // how often a solve that lost its accuracy is taken up again from the corner it reached
 const EVERY = 200;     // pivots between two rebuilds of the table
 
 /**
@@ -39,16 +40,38 @@ const EVERY = 200;     // pivots between two rebuilds of the table
  * here (too short or too long for this programme's rows, a column twice, columns that hang on one another: see
  * `mend` below; `mended` says so): what of it can stand does, and the rows left over stand on their unit columns.
  * Where it names a column that is not there, or the solve from it does not come through, the solve is from
- * nothing as without it. The answer is proven the same way either way.
+ * nothing as without it (`warmed` false). The answer is proven the same way either way.
+ * A solve whose table can no longer be built to stand (round-off: "lost its accuracy") is taken up again from the
+ * corner it had reached, as from a basis given; `again` says how often. Only when that leads nowhere either is the
+ * error thrown.
  */
 export function solveLP(problem, { every = EVERY, warm = null } = {}) {
-  if (warm && warm.length > 0 && problem.rows.length > 0) {
-    let from = null;
-    try { from = attempt(problem, every, warm); } catch (e) { from = null; }
-    if (from) return from;
+  const given = !!(warm && warm.length > 0 && problem.rows.length > 0);
+  let from = given ? warm : null, again = 0, cold = false, lost = null;
+  for (;;) {
+    if (!from) cold = true;
+    let r = null;
+    try { r = attempt(problem, every, from); }
+    catch (e) {
+      // a solve that lost its accuracy: taken up again from the corner it had reached, which is mended as a basis
+      // given is (the rows that stand below nothing there give their place to their twins)
+      if (e.basis && again < AGAIN) { again++; lost = e; from = e.basis; continue; }
+      if (cold) throw e;
+    }
+    if (r) { r.again = again; r.warmed = given && !cold; return r; }
+    if (cold) throw lost || Object.assign(new Error('lp: the simplex lost its accuracy'), { fault: true }); // (taken up again, it led nowhere)
+    from = null; // the basis given cannot be used or leads nowhere: from nothing
   }
-  return attempt(problem, every, null);
 }
+
+/**
+ * fn's value, or otherwise(error) where it throws: for a search that asks many plans and takes "cannot be had" for
+ * an answer. An error that is a fault of the solver (`fault`: it lost its accuracy and could not take the solve up
+ * again, or did not finish) is no answer about the plan, and is thrown on.
+ */
+export const orElse = (fn, otherwise) => { try { return fn(); } catch (e) { if (e && e.fault) throw e; return otherwise(e); } };
+/** `error`, a fault where `cause` (the error it is made of) was one. */
+export const faulted = (error, cause) => (cause && cause.fault ? Object.assign(error, { fault: true }) : error);
 
 /** One solve: from the unit columns, or from the basis `warm` (null where that basis cannot be used or leads nowhere). */
 function attempt(problem, every, warm) {
@@ -99,6 +122,9 @@ function attempt(problem, every, warm) {
   const feasTol = 1e-8 * (1 + asked.reduce((t, v) => Math.max(t, v), 0));
   let rebuilt = 0, step = Math.max(1, every), fails = 0;
   const good = Int32Array.from(basis); // the last basis that stood a rebuild (the first one is the unit columns)
+  const twinOf = new Int32Array(m); // the column each twin stands for
+  /** The solve cannot go on: the error says so, with the corner reached (a twin as its column) to take it up from. */
+  const lost = () => Object.assign(new Error('lp: the simplex lost its accuracy'), { fault: true, basis: Array.from(basis, j => (j >= TWIN ? twinOf[j - TWIN] : j)) });
   /** Build the table again for the basis as it is: B⁻¹ × the first table. False when the basis is singular. */
   const table = () => {
     const M = Array.from({ length: m }, (_, i) => { const r = new Float64Array(2 * m); for (let k = 0; k < m; k++) r[k] = T0[i][basis[k]]; r[m + i] = 1; return r; });
@@ -176,11 +202,11 @@ function attempt(problem, every, warm) {
     let stood = rebuild();
     if (stood) good.set(basis);
     else {
-      if (++fails > 60) throw new Error('lp: the simplex lost its accuracy');
+      if (++fails > 60) throw lost();
       if (step === 1 && entered >= 0) banned[entered] = 1;
       step = Math.max(1, step >> 1);
       basis.set(good);
-      if (!rebuild()) throw new Error('lp: the simplex lost its accuracy');
+      if (!rebuild()) throw lost();
     }
     rebuilt++;
     d.set(reduced(cost));
@@ -239,7 +265,7 @@ function attempt(problem, every, warm) {
       fallback = null;
       if (++since >= step) { since = 0; if (!refresh(cost, d, c)) stalled = 0; }
     }
-    throw new Error('lp: the simplex did not finish');
+    throw Object.assign(new Error('lp: the simplex did not finish'), { fault: true });
   };
 
   /**
@@ -291,6 +317,7 @@ function attempt(problem, every, warm) {
     for (let k = 0; k < m; k++) {
       if (T[k][RHS] >= -feasTol) { if (T[k][RHS] < 0) T[k][RHS] = 0; continue; }
       const row = T[k], c = basis[k], twin = TWIN + k;
+      twinOf[k] = c;
       for (let j = 0; j < W; j++) if (row[j] !== 0) row[j] = -row[j];
       row[twin] = 1; basis[k] = twin; c1[twin] = 1; twins++;
       for (let i = 0; i < m; i++) T0[i][twin] = -T0[i][c];

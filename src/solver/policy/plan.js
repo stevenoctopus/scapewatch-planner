@@ -1377,8 +1377,9 @@ export function planInput(game, data, sim, { readings = PLAN, only = null, now =
   if (only || now) {
     input.activities = input.activities.filter(a => a.level <= sim.account.skills[a.skill].level);
     input.encounters = input.encounters.filter(m => rates.mobs[m.taskId]);
-    // and nothing that is still at the floor's best-ever figures (`optimistic`): no dungeon it does not clear, no Fortress run, no Barter panel, no fight time at the top damage rate
-    input.raids = input.raids.filter(r => rates.raids[r.id]); input.endless = input.endless.filter(r => r.own).map(r => ({ ...r, own: Array.isArray(r.own) ? r.own.map(o => ({ ...o, alone: true })) : { ...r.own, alone: true } })); input.rules = { ...input.rules, panel: null };
+    // and nothing that is still at the floor's best-ever figures (`optimistic`): no dungeon it does not clear, no Fortress run, no fight time at the top damage rate,
+    // and no Barter panel but the one used up by its trades (`ways`: the account's own, where the plan counts what things take; else a panel would pay its XP for nothing)
+    input.raids = input.raids.filter(r => rates.raids[r.id]); input.endless = input.endless.filter(r => r.own).map(r => ({ ...r, own: Array.isArray(r.own) ? r.own.map(o => ({ ...o, alone: true })) : { ...r.own, alone: true } })); input.rules = { ...input.rules, panel: inputs && input.rules.panel && input.rules.panel.ways ? input.rules.panel : null };
     // damage is what the kills of the mobs it beats deal (no hour of hitting at the top rate), and a point of it
     // pays what the simulator pays on a task that is not Lucky, to either skill of the style it fights with
     const style = Object.values(rates.fights).map(f => f.skills).find(Boolean);

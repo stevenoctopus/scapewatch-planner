@@ -50,7 +50,7 @@ export function chainPolicy(game, data, steps, { every = 2, rest = 25, reroll = 
   const stepOf = planner(sim => {
     const s = playing(sim);
     if (!s) return null;
-    try { return { ...stepPlan(game, data, sim, s, { readings, spent: false, credit: reroll === 'answer' ? creditOf(sim) : 0 }), step: s }; } catch (e) { return null; } // not to be had as the account is: the rest's plan decides
+    try { return { ...stepPlan(game, data, sim, s, { readings, spent: false, credit: reroll === 'answer' ? creditOf(sim) : 0 }), step: s }; } catch (e) { if (e.fault) throw e; return null; } // not to be had as the account is: the rest's plan decides
   }, { every, stamp: sim => name(playing(sim)) + JSON.stringify(wearing(sim)) });
   const restOf = planner(sim => planOf(game, data, sim, { readings, inputs: true }), { every: rest, stamp: sim => JSON.stringify(wearing(sim)) });
   // The pick by a plan's prices (the plan of the rest), and the pick by a step's answer. A step's plan asks for
