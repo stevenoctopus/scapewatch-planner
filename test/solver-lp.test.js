@@ -318,3 +318,14 @@ test('real plan: a corner with a row a hair below nothing (let pass as zero) doe
   // rebuilt table lets pass, and was left out for the rest of the solve)
   near(r.bound, r.value, 1e-7);
 });
+
+// (a step's programme of a real plan, 747 rows by 1,312 columns, kept with the project's data)
+const TIE = join(process.env.SW_SOLVER_DATA || '/mnt/project-files/data/solver', 'lp-close-tie-1.json');
+test('real plan: of two rows that stop a column all but together, the one taken leaves the other no further below nothing than a tie allows, however large the column: the answer is the cheapest and proven', { skip: existsSync(TIE) ? false : 'no ' + TIE }, () => {
+  const kept = JSON.parse(readFileSync(TIE, 'utf8')), r = solveLP({ cost: kept.cost, rows: kept.rows });
+  assert.equal(r.status, 'optimal');
+  // (the answer cost 0.4857 h and its prices proved 0.3815: a column with entries of 1.5e7 and 2.2e7 on two rows
+  // that stopped it 1.6e-14 apart left on the row with the larger entry, as a tie within 1e-12, and the other row
+  // came out at -2.5e-7, beyond what a rebuilt table lets pass; six columns in turn were left out for that)
+  near(r.bound, r.value, 1e-7);
+});

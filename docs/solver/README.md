@@ -1601,6 +1601,16 @@ the queue, panels by the highest price, an account that has stood everywhere): a
 354,479 to 342,609 h (14,276 written: lobster cooked and fished, 0.83 h saved a writ: the rows that offer them
 are rare and every other row is a task of something else). Not in it: the Bounty Seal or the Lucky Stamp on the
 same day's other tasks is as before; a written task on scraps; which row is given up (the plan counts amounts).
+ROWS THAT STOP A COLUMN ALL BUT TOGETHER (lp.js, the row to leave on; TIE). FAULT found by the same stop, in the
+route rebuild on 0dd7559: a step's plan of 747 rows cost 0.4857 h and its prices proved 0.3815 (kept:
+solver/lp-close-tie-1.json; the answer was right, its proof was not). Rows were a tie when what they let through
+of the entering column differed by 1e-12 or less, and of a tie the larger entry left. A column with entries of
+1.5e7 and 2.2e7 on two rows that stopped it 1.6e-14 apart left on the second, and the first came out at -2.5e-7:
+beyond what a rebuilt table lets pass. Six columns in turn did that from the same corner and were left out for
+the rest of the solve, the surplus of two task rows among them. Now the row is taken in two passes (Harris): how
+far the column can go before some row stands more than TIE = 1e-12 below nothing, then the largest entry among
+the rows that stop it by then. So no row is left more than 1e-12 short, whatever the size of the column. All five
+kept programmes now solve with no rebuild failed and no column left out.
 A ROW A HAIR BELOW NOTHING IS SETTLED FOR GOOD (lp.js settle). FAULT found by the same stop the same day, in the
 route rebuild: a step's plan of 772 rows cost 0.5208 h and its prices proved 0.3459 (kept:
 solver/lp-banned-column-1.json). A table built afresh lets a row pass that stands within 5e-8 below nothing, and

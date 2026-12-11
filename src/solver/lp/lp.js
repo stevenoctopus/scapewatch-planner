@@ -24,6 +24,7 @@ const EPS = 1e-9;      // a reduced cost or pivot smaller than this is zero
 const STALL = 40;      // degenerate pivots in a row before Bland's rule takes over
 const PIVOT = 1e-7;    // a pivot should be at least this share of the largest entry of its column
 const NUDGE = 1e-9;    // the push on a scaled right-hand side that breaks ties between bases (see below)
+const TIE = 1e-12;     // rows that stop an entering column are a tie when either leaves the other this little below nothing
 const SMALL = 1e-10;   // an entry this share of the largest of its row or column, or less, does not count for their scale
 const AGAIN = 12;      // how often a solve that lost its accuracy is taken up again from the corner it reached
 const EVERY = 200;     // pivots between two rebuilds of the table
@@ -260,13 +261,25 @@ function attempt(problem, every, warm) {
         }
         ({ c, r, ratio } = fallback); // every column that could enter has a small pivot: the least bad one goes
       } else {
-        let top = 0;
+        // The row to leave on, in two passes. First how far the column can go before some row stands more than
+        // TIE below nothing; then, of the rows that stop it by then, the one with the largest entry (the steadiest
+        // pivot; by Bland's rule the lowest column). Whichever of them is taken, no row is left more than TIE
+        // below nothing, however large the column's entries are. (Rows were once a tie when what they let through
+        // differed by 1e-12 or less: on a column with entries of 1e7 the row passed over came out 2.5e-7 short.)
+        let top = 0, far = Infinity;
         for (let i = 0; i < m; i++) {
           const p = T[i][c];
           if (p > top) top = p;
           if (p <= EPS) continue;
+          const q = (T[i][RHS] + TIE) / p;
+          if (q < far) far = q;
+        }
+        for (let i = 0; i < m; i++) {
+          const p = T[i][c];
+          if (p <= EPS) continue;
           const q = T[i][RHS] / p;
-          if (q < ratio - 1e-12 || (Math.abs(q - ratio) <= 1e-12 && (bland ? basis[i] < basis[r] : p > T[r][c]))) { ratio = q; r = i; }
+          if (q > far) continue;
+          if (r < 0 || (bland ? basis[i] < basis[r] : p > T[r][c])) { ratio = q; r = i; }
         }
         if (r < 0) {
           if (since === 0) return 'unbounded';
