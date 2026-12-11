@@ -609,7 +609,19 @@ export function potionsOf(game, sim, spent, over = 1) {
 /** The Slay level of the master whose tasks the mob of encounter `e` is on (Infinity when no master has it). */
 export const masterLevel = (game, e) => { const tier = (game.slayTiers || []).find(t => e.taskId.startsWith(t.prefix.toLowerCase() + '_')); return tier ? tier.levelMin : Infinity; };
 
-const fightsKept = new WeakMap(); // sim → { stamp, odds: Map(mob and way → fightOdds' figures) }: kept while what a fight hangs on is as it was
+// What was played for an account is kept by the state it was played in (a stamp of all it hangs on), for the last
+// KEPT states of a sim: a builder tries a step, puts the account back and tries the next, and the account put
+// back is a state it has been in.
+const KEPT = 64;
+const keptAt = (kept, sim, stamp, make) => {
+  const states = kept.get(sim) || kept.set(sim, new Map()).get(sim);
+  let at = states.get(stamp);
+  if (at === undefined) at = make(); else states.delete(stamp);
+  states.set(stamp, at); // (the state asked last is the last to go)
+  if (states.size > KEPT) states.delete(states.keys().next().value);
+  return at;
+};
+const fightsKept = new WeakMap(); // sim → Map(stamp → Map(mob and way → fightOdds' figures))
 const fightStamp = (sim, readings) => {
   const d = sim.d, ammo = [...sim.items].filter(([id, n]) => n > 0 && d.itemsData && d.itemsData[id] && d.itemsData[id].ammoType).map(([id]) => id).sort();
   return JSON.stringify([sim.loadout, d.equipmentLoadouts && d.equipmentLoadouts[sim.loadout], Object.values(sim.account.skills).map(k => k.level), ammo, d.activePotions || null, d.combatPotionUse || null,
@@ -633,8 +645,7 @@ export function fightOptions(game, data, sim, e, { food = fightFood(game, sim), 
   const least = priced ? food.foods.reduce((a, b) => (perHp(b) < perHp(a) - 1e-12 ? b : a)) : null, alone = priced ? food.foods.filter(f => f.heal >= least.heal) : [];
   const ways = [{ foods: food.foods, eat: own }, ...(food.settings || [own]).flatMap(eat => alone.map(f => ({ foods: [f], eat })))];
   // (the odds are kept while the account fights as it did: what its food takes to make moves the choice, not the fight)
-  const stamp = fightStamp(sim, readings), kept = fightsKept.get(sim), store = kept && kept.stamp === stamp ? kept.odds : new Map();
-  if (!(kept && kept.stamp === stamp)) fightsKept.set(sim, { stamp, odds: store });
+  const store = keptAt(fightsKept, sim, fightStamp(sim, readings), () => new Map());
   return ways.map(({ foods, eat }) => {
     const key = [e.taskId, foods.map(f => f.id + ':' + f.heal).join(','), eat.threshold, eat.maxWaste, food.cooldown].join('|');
     const o = store.get(key) || store.set(key, fightOdds(game, sheet, { lives: 100, readings, food: { ...food, ...eat, foods } })).get(key);
@@ -667,7 +678,7 @@ export function raidFood(game, sim) {
   return food;
 }
 
-const raidsKept = new WeakMap(); // sim → { stamp, odds }: the dry runs are played again only when what they hang on changes
+const raidsKept = new WeakMap(); // sim → Map(stamp and runs → odds): the dry runs are played once for each state they hang on
 
 /**
  * The odds of the account of `sim`, as it stands, in every tiered dungeon it can enter: { raidId: fight.js raidOdds }
@@ -682,8 +693,7 @@ export function raidsOf(game, data, sim, { runs = 20 } = {}) {
   const held = [...sim.items].filter(([id, n]) => n > 0 && d.itemsData && d.itemsData[id] && (d.itemsData[id].healHP > 0 || d.itemsData[id].ammoType)).map(([id]) => id).sort();
   const stamp = JSON.stringify([sim.loadout, d.equipmentLoadouts && d.equipmentLoadouts[sim.loadout], Object.keys(sim.account.skills).map(level), foods.map(f => [f.id, f.heal, f.seconds]), [sim.autoEat.hpThreshold, sim.autoEat.maxWaste], held, [d.activePotions || null, d.combatPotionUse || null, !!sim.drinksNeeded],
     d.collectionsCount || 0, d.unlocks || null, d.pets || null, d.capes || null]);
-  const kept = raidsKept.get(sim);
-  if (kept && kept.stamp === stamp && kept.runs === runs) return kept.odds;
+  return keptAt(raidsKept, sim, runs + '|' + stamp, () => {
   const odds = {};
   for (const r of data.raids || []) {
     if (r.endless || !r.bossWave || (r.slayLevelRequired || 1) > level('slay') || (r.delveLevelRequired || 1) > level('delve')) continue;
@@ -697,8 +707,8 @@ export function raidsOf(game, data, sim, { runs = 20 } = {}) {
     // (`ways`: every way tried that clears, the one picked first: the plan chooses among them)
     odds[r.id] = pick.cleared > 0 ? { ...pick, ways: [pick, ...tried.filter(o => o !== pick && o.cleared > 0)] } : pick;
   }
-  raidsKept.set(sim, { stamp, runs, odds });
   return odds;
+  });
 }
 
 /**

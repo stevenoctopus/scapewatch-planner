@@ -1461,6 +1461,10 @@ own row, of the programme's columns those that do not hang on one another (elimi
 and the unit column of every row left over. Readings, a new account with a Copper Dagger: the first plan 14.7 s
 (was 33.5 s; 2,790 pivots, was 11,562), Fish 9 levels up 4.6 s (was 19.4 s), back 1.3 s (was 10.1 s), Slay 5
 levels up and back 0.5 and 0.6 s (was 1.0 and 9.9 s); the hours are the same to the hour in every case.
+TRIAL FIGHTS AND RUNS ARE KEPT FOR EVERY STATE (plan.js keptAt, fightsKept, raidsKept). The odds of the fights
+and of the dungeon runs were kept for the account's last state only, so a builder that tries a step and puts
+the account back played the account's own fights again after every candidate. They are now kept by the stamp
+of the state (what the odds hang on, as before) for the last 64 states of a sim.
 TRIAL RUNS KEEP WHAT THEY WORKED OUT (play.js raid `dry`, fortress roleNow). A trial dungeon run used to mark
 the account as changed when it ended, so each of the 20 trial runs behind a dungeon's odds worked out every
 fight sheet again; now it does so only when the run itself moved something the sheets hang on (a potion charge

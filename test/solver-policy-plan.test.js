@@ -1295,3 +1295,28 @@ test('real game: a dungeon is played on the food that makes a clear cheapest: of
   assert.ok(raidsOf(g, data, sim).feeble.cost <= least + 1e-9);
   assert.deepEqual(sim.autoEat, { hpThreshold: 0.6, maxWaste: 0 });
 });
+
+test('real game: the odds of the fights and of the dungeon runs are kept for every state the account has been in: after a level more and back again nothing is played a second time (a builder tries a step and puts the account back, over and over)', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), skills = sim.account.skills;
+  for (const k of Object.keys(skills)) sim.account.addXp(k, data.xpTable[Math.min(25, g.G.maxLevelFor(k))] - skills[k].xp);
+  sim.items.set('copper_dagger', 1); sim.equip(sim.loadout, 'copper_dagger');
+  Object.assign(sim.vitals, { hp: sim.d.getEffectiveMaxHP(), spirit: sim.d.getEffectiveMaxSpirit() }); sim.touch();
+  let played = 0;
+  const roll = g.rollWith;
+  g.rollWith = fn => { played++; return roll.call(g, fn); };
+  try {
+    const fights = fightsOf(g, data, sim), runs = raidsOf(g, data, sim, { runs: 3 }), first = played;
+    assert.ok(first > 0 && Object.keys(runs).length > 0);
+    fightsOf(g, data, sim); raidsOf(g, data, sim, { runs: 3 });
+    assert.equal(played, first); // the same state: kept
+    const was = { ...skills.heft };
+    Object.assign(skills.heft, { level: was.level + 1, xp: data.xpTable[was.level + 1] }); sim.touch();
+    fightsOf(g, data, sim); raidsOf(g, data, sim, { runs: 3 });
+    const more = played;
+    assert.ok(more > first); // another account: played
+    Object.assign(skills.heft, was); sim.touch();
+    assert.deepEqual(fightsOf(g, data, sim), fights);
+    assert.deepEqual(raidsOf(g, data, sim, { runs: 3 }), runs);
+    assert.equal(played, more); // back: what was played for it is still there
+  } finally { g.rollWith = roll; }
+});
