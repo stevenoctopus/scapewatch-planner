@@ -24,10 +24,10 @@
 //
 // Every candidate is measured once (about 2 s each: one plan of the rest). After that only the one about to be
 // taken is measured again, and taken if it is still the best; every `refresh` steps all are measured anew.
-import { planOf, currentRates, heldReach, hadReach, farHours, masterLevel, fortressOf, drinkAlways } from './plan.js';
+import { planOf, currentRates, heldReach, hadReach, farHours, masterLevel, fortressOf, drinkAlways, styleLoadouts } from './plan.js';
 import { strengthFor, clearFor, CLEARED, bandFor, fortressFor, fortressTarget, fortressDoes } from './strength.js';
 import { milestones } from './milestones.js';
-import { chainPlan, poolDraw, craftsOf, chainCan } from './chain.js';
+import { chainPlan, poolDraw, craftsOf, chainCan, loadoutOf } from './chain.js';
 import { orElse } from '../lp/lp.js';
 import { suits } from '../sim/gear.js';
 import { fightSheet } from '../sim/fight.js';
@@ -69,28 +69,47 @@ const gemmedOf = (sim, base, gems) => {
   return id && sim.log.world.recipes[id] ? id : null;
 };
 
+// the skills that make a style's gear (what gathers its material, what makes the pieces) and the kind of weapon a
+// set has where the style's loadout holds none (the quickest of the style: a rule of thumb, kinds are not compared)
+const MADE = { melee: ['mine', 'smith'], range: ['forage', 'craft'], magic: ['invoke', 'imbue'] };
+const KIND = { melee: 'dagger', range: 'bow', magic: 'wand' };
+/** The loadout a style's gear is worn on: the account's own for its own style, else the one that holds a weapon of the style (the style's first where none does). */
+const setLoadout = (sim, family) => {
+  const G = sim.log.world.G;
+  if ((G.loadoutFamily(sim.loadout) || 'melee') === family) return sim.loadout;
+  return (styleLoadouts({ G }, sim).find(x => x.family === family) || { loadout: G.LOADOUT_FAMILY_MAP[family].loadouts[0] }).loadout;
+};
+/** The styles other than the account's own that a builder looks at: all of them (`styles` true) or the ones named. */
+const otherStyles = (sim, styles) => { const own = sim.log.world.G.loadoutFamily(sim.loadout) || 'melee'; return Object.keys(MADE).filter(f => f !== own && (styles === true || (Array.isArray(styles) && styles.includes(f)))); };
 /**
- * The smithed set of `tier` for the loadout the account fights with: the weapon of the kind it holds (a dagger
- * where it holds none), shield, helmet, body, legs, gloves and belt, each made of bars alone; the weapon with the
- * gems of the weapon worn, where that has some (they are moved over: the worn one is scrapped for them).
- * [item id, …], without what it already wears.
+ * The set of `tier` for style `family` ('melee', 'range', 'magic'; the style the account fights in where none is
+ * named), on that style's loadout: the weapon of the kind it holds there (a dagger, a bow or a wand where it holds
+ * none), offhand (none beside a two-handed weapon), head, body, legs, hands and belt, each made of the style's
+ * material alone by the style's skill (Smith, Craft, Imbue), and for a style that shoots the tier's arrows or
+ * missiles; the weapon with the gems of the weapon worn, where that has some (they are moved over: the worn one is
+ * scrapped for them). [item id, …], without what the loadout already wears.
  */
-const smithedSet = (data, sim, tier) => {
-  const recipes = sim.log.world.recipes, worn = Object.values((sim.d.equipmentLoadouts || {})[sim.loadout] || {});
-  const held = worn.find(id => data.items[id] && data.items[id].slot === 'mainhand'), kind = held ? held.split('_').at(-1) : 'dagger';
-  const gems = held ? data.items[held].gemTier || 0 : 0;
-  const out = [], slots = new Set();
+export const madeSet = (data, sim, tier, family = null) => {
+  const G = sim.log.world.G, style = family || G.loadoutFamily(sim.loadout) || 'melee', skill = MADE[style][1];
+  const recipes = sim.log.world.recipes, worn = Object.values((sim.d.equipmentLoadouts || {})[setLoadout(sim, style)] || {});
+  const held = worn.find(id => data.items[id] && data.items[id].slot === 'mainhand'), kind = held ? held.split('_').at(-1) : KIND[style];
+  const gems = held ? data.items[held].gemTier || 0 : 0, ammoType = G.COMBAT_STYLE_MAP[G.LOADOUT_FAMILY_MAP[style].defaultStyle].ammoType || null;
+  const set = [], slots = new Set();
   for (const [id, it] of Object.entries(data.items)) {
     const r = recipes[id];
-    if (it.tier !== tier || !it.slot || it.slot === 'ammo' || !r || r.skill !== 'smith' || slots.has(it.slot)) continue;
+    if (it.tier !== tier || !it.slot || !r || r.skill !== skill || slots.has(it.slot)) continue;
+    if (it.slot === 'ammo' && !(ammoType && it.ammoType === ammoType)) continue; // (a whetstone is a candidate of its own)
     if (r.materials.some(m => data.items[m.itemId] && data.items[m.itemId].slot)) continue; // an upgrade of another item
     if (it.slot === 'mainhand' && id.split('_').at(-1) !== kind) continue;
     slots.add(it.slot);
-    const piece = (it.slot === 'mainhand' && gems && gemmedOf(sim, id, gems)) || id;
-    if (!worn.includes(piece)) out.push(piece);
+    set.push((it.slot === 'mainhand' && gems && gemmedOf(sim, id, gems)) || id);
   }
-  return out;
+  const weapon = set.find(id => data.items[id].slot === 'mainhand') || held;
+  const twoHanded = !!weapon && !!data.items[weapon].twoHanded;
+  return set.filter(id => !(twoHanded && data.items[id].slot === 'offhand') && !worn.includes(id));
 };
+/** The smithed set of `tier` for the loadout the account fights with (madeSet for the melee style). */
+const smithedSet = (data, sim, tier) => madeSet(data, sim, tier, 'melee');
 
 const FOOD = ['fish', 'cook'];
 // a step that is behind the account of `sim` already: a rung its level has passed, an item of a gate it wears by
@@ -99,7 +118,7 @@ const wornBy = sim => (sim.d.equipmentLoadouts || {})[sim.loadout] || {};
 const passedBy = sim => step => typeof step !== 'string' && step.talent === undefined && (step.pool !== undefined ? step.until !== undefined && sim.book.owned.has(step.until)
   : step.drink !== undefined ? Object.values(sim.drinks || {}).includes(step.drink)
   : step.wear !== undefined ? Object.values(wornBy(sim)).includes(step.wear)
-    : step.craft !== undefined ? craftsOf(step).every(item => Object.values(wornBy(sim)).includes(item)) : step.level <= sim.account.skills[step.skill].level);
+    : step.craft !== undefined ? craftsOf(step).every(item => Object.values((sim.d.equipmentLoadouts || {})[loadoutOf({ G: sim.log.world.G }, sim, step)] || {}).includes(item)) : step.level <= sim.account.skills[step.skill].level);
 /**
  * A list of steps as a chain takes them (chain.js chainPlan's function of steps): a step that is behind the
  * account when its turn comes is left out, and { pool, until } is a hit of the pool for as long as the account
@@ -309,7 +328,7 @@ export function gatesOf(game, data, sim, id, { reach = 1e6, readings = PLAN, had
  * cleared, the next Chaos band, and of the Fortress the lowest Banner, the lowest Ledger and a rare of the lowest
  * band that no run of the account's own party reaches. had: what the account once had as its own (hadReach).
  */
-export function farOf(game, data, sim, plan, { had = null } = {}) {
+export function farOf(game, data, sim, plan, { had = null, styles = false } = {}) {
   const tieredIds = (data.raids || []).filter(r => !r.endless && r.bossWave).map(r => r.id), chaosIds = (data.raids || []).filter(r => r.endless && r.kind !== 'skilling').map(r => r.id);
   const fort = (data.raids || []).find(r => r.endless && r.kind === 'skilling');
   const behindOf = test => { const e = sim.log.entries.find(x => (x.need.ways || []).some(test)); return e ? e.id : null; };
@@ -344,7 +363,21 @@ export function farOf(game, data, sim, plan, { had = null } = {}) {
     }
     for (const kind of ['wave', 'deposits', 'band']) if (least[kind]) out.push({ key: least[kind].key, entry: least[kind].entry });
   }
-  return { all: Object.keys(by), near: out.filter(x => x.entry) };
+  // (`styles`: a style the account has no loadout of, whose skills the plan still pays out of any damage: its gate
+  // is the first weapon of the style with its ammo, made and worn on the style's first loadout, `steps`)
+  const paid = [];
+  for (const family of otherStyles(sim, styles)) {
+    if ((plan.rates.styles || []).some(x => x.family === family)) continue;
+    const f = game.G.LOADOUT_FAMILY_MAP[family], used = [f.accSkill, f.strSkill].filter(skill => plan.x.get('train:' + skill) > 1e-9);
+    if (!used.length) continue;
+    paid.push(...[f.accSkill, f.strSkill].map(skill => 'train:' + skill));
+    // (named by the entry that asks the fewest skills beside the style's: its own cape before the cape of all skills)
+    const e = sim.log.entries.filter(x => !sim.book.owned.has(x.id) && (x.need.at || []).some(a => used.includes(a.skill)))
+      .reduce((m, x) => (!m || x.need.at.length < m.need.at.length ? x : m), null);
+    const pieces = madeSet(data, sim, 0, family).filter(id => ['mainhand', 'ammo'].includes(data.items[id].slot));
+    if (e && pieces.length) out.push({ key: 'style:' + family, entry: e.id, steps: [...MADE[family].flatMap(skill => rungs(sim, skill, game.G.TIER_LEVELS[0])), { craft: pieces, on: setLoadout(sim, family) }] });
+  }
+  return { all: [...Object.keys(by), ...paid], near: out.filter(x => x.entry) };
 }
 
 /**
@@ -379,7 +412,7 @@ export function farOf(game, data, sim, plan, { had = null } = {}) {
  * Fortress runs do not reach), reads the gate of each (gatesOf) and takes the one
  * whose steps take the fewest hours, each step told with `reach` (an entry behind it); the candidates are then
  * looked at again as after any step. The chain ends when nothing of it has a gate that can be had: told to the
- * log as { i, stuck: [the columns still at the floor's figures] } (what of the Fortress no level reaches waits for what the rest of the log gives: Fortress rares, pets, capes, talents). most: the most steps. least: the hours the chain has to fall for each hour a candidate takes (0:
+ * log as { i, stuck: [the columns still at the floor's figures] } (what of the Fortress no level reaches waits for what the rest of the log gives: Fortress rares, pets, capes, talents). styles (true: all, or the styles named): the styles other than the account's own are looked at: the sets of a style it has a loadout of are candidates (madeSet, worn on that loadout), and at the end of a route a style it has no loadout of is something not reached, whose gate is its first weapon and ammo (farOf). most: the most steps. least: the hours the chain has to fall for each hour a candidate takes (0:
  * any fall). refresh: after this many steps every candidate is measured anew. luck: the luck that says which member
  * a pool gives (chain.js poolDraw). log: told each step as it is taken, ({ i, step, gain?, rate?, gate?, plan?: the
  * hours of the plan of the account before it }), and ({ i, again: [step] }) the candidates looked at again because
@@ -388,7 +421,7 @@ export function farOf(game, data, sim, plan, { had = null } = {}) {
  * fell by) and `rate` (the gain for each hour of the candidate, its gate included) as they stood when it was taken,
  * each step of a gate with `gate`, the entry it is the gate of. A gate is taken whole, also past `most`.
  */
-export function chainBuild(game, data, sim, { first = [], only = null, skills: asked = null, worth = 10, most = Infinity, least = 0, refresh = 25, luck = 1, log = null, gear = !only, drops = !only, talents = !only, specials = !only, whetstones = !only, gems = !only, chaos = !only, reach: ending = false, readings = PLAN } = {}) {
+export function chainBuild(game, data, sim, { first = [], only = null, skills: asked = null, worth = 10, most = Infinity, least = 0, refresh = 25, luck = 1, log = null, gear = !only, drops = !only, talents = !only, specials = !only, whetstones = !only, gems = !only, chaos = !only, styles = !only, reach: ending = false, readings = PLAN } = {}) {
   const notes = [], pending = [], skills = sim.account.skills;
   // what the account has had as its own up to the step being chosen (plan.js planInput's `had`): what the chain's
   // steps beat and cleared (chain.js tells it), the bands of the plans made here; every plan and measure is held to it
@@ -416,16 +449,20 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
   const nextWears = () => [...new Set(specialEntries.filter(e => sim.book.owned.has(e.id) && worthWearing(e.item)).map(e => e.item))].map(item => ({ step: { wear: item }, wearing: item, key: 'wear:' + item }));
   // the smithed sets worth a look: of the two lowest tiers that have one, the pieces of a higher tier than what the
   // account wears in their slots (smithedSet: the weapon of the kind it holds, shield, helmet, body, legs, gloves, belt)
-  const nextSets = () => {
-    const tierIn = {}, out = [];
-    for (const id of Object.values((sim.d.equipmentLoadouts || {})[sim.loadout] || {})) if (data.items[id] && data.items[id].slot) tierIn[data.items[id].slot] = data.items[id].tier;
+  // (and, with `styles`, the same for each other style the account has a loadout of: the pieces of the style's
+  // skill, with its arrows or missiles, worn on that loadout (the step's `on`); madeSet)
+  const ownStyle = game.G.loadoutFamily(sim.loadout) || 'melee';
+  const setsOf = family => {
+    const mine = family === ownStyle, loadout = setLoadout(sim, family), tierIn = {}, out = [];
+    for (const id of Object.values((sim.d.equipmentLoadouts || {})[loadout] || {})) if (data.items[id] && data.items[id].slot) tierIn[data.items[id].slot] = data.items[id].tier;
     for (let tier = 0; tier < game.G.TIER_LEVELS.length && out.length < 2; tier++) {
-      const pieces = smithedSet(data, sim, tier).filter(id => !(tierIn[data.items[id].slot] >= tier));
-      if (pieces.length) out.push({ step: { craft: pieces }, set: tier, pieces, key: tier + ':' + pieces.join() });
+      const pieces = (mine ? smithedSet(data, sim, tier) : madeSet(data, sim, tier, family)).filter(id => !(tierIn[data.items[id].slot] >= tier));
+      if (pieces.length) out.push({ step: mine ? { craft: pieces } : { craft: pieces, on: loadout }, set: tier, pieces, ...(mine ? {} : { family }), key: (mine ? '' : family + ':') + tier + ':' + pieces.join() });
     }
     return out;
   };
-  const setGates = c => ['mine', 'smith'].flatMap(skill => rungs(sim, skill, game.G.TIER_LEVELS[c.set]));
+  const nextSets = () => [...(gear ? setsOf(ownStyle) : []), ...otherStyles(sim, styles).filter(family => styleLoadouts(game, sim).some(x => x.family === family)).flatMap(setsOf)];
+  const setGates = c => (c.family ? MADE[c.family] : ['mine', 'smith']).flatMap(skill => rungs(sim, skill, game.G.TIER_LEVELS[c.set]));
   // the whetstones worth a look (a melee weapon's, on the ammo slot): of the two lowest tiers above what the slot holds
   const bpLevel = sim.log.world.whetstones || {};
   const nextWhetstones = () => {
@@ -473,7 +510,7 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
     const r = plan.rates, f = r.fortress, runs = f ? f.odds.runs : [];
     return { tasks: String([...sim.log.world.activities.values()].filter(a => a.level <= skills[a.skill].level).length), mobs: Object.keys(r.mobs).join(), raids: heldReach(plan).raids.join() + '|' + heldReach(plan).bands.join(),
       waves: runs.length ? Math.floor(Math.min(...runs.map(x => x.waves)) / 20) + ',' + Math.floor(Math.max(...runs.map(x => x.waves)) / 20) : '',
-      deposits: runs.length ? String(Math.floor(Math.log2(1 + Math.max(...runs.map(x => x.deposits))) * 4)) : '' };
+      deposits: runs.length ? String(Math.floor(Math.log2(1 + Math.max(...runs.map(x => x.deposits))) * 4)) : '', styles: (r.styles || []).map(x => x.family).join() };
   };
   // the parts of the reach an entry hangs on: by what its ways count (a quest's steps: the dungeons, the Fortress
   // waves and the mobs; anything else: every part)
@@ -487,9 +524,9 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
       else if (of === 'deposits') parts.add('deposits');
       else if (w.from.raid && fortress.includes(w.from.raid)) parts.add('waves');
       else if (w.from.raid) parts.add('raids');
-      else return ['tasks', 'mobs', 'raids', 'waves', 'deposits'];
+      else return ['tasks', 'mobs', 'raids', 'waves', 'deposits', 'styles'];
     }
-    return parts.size ? [...parts] : ['tasks', 'mobs', 'raids', 'waves', 'deposits'];
+    return parts.size ? [...parts] : ['tasks', 'mobs', 'raids', 'waves', 'deposits', 'styles'];
   };
   // Talent points (sim/talents.js): one a level of Delve and of Fortify, spent at no hours, so a point at hand is
   // spent before anything else is looked at: on the open node whose kind (the tree, what it adds and how much)
@@ -528,12 +565,13 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
   // the gate to take next at the end of a route: of the nearest things not reached, the gate whose steps take the
   // fewest hours ({ entry, steps }), or null where none has a gate that can be had. (A mob's gate of one rung, the
   // Slay level of a mob the account would beat, is taken without a look at the dungeon and the band: their
-  // searches are the long part, and are made anew after every level.)
+  // searches are the long part, and are made anew after every level; a style's gate carries its own steps and is
+  // costed beside it.)
   const reachNext = plan => {
     let best = null;
-    for (const x of farOf(game, data, sim, plan, { had }).near) {
-      if (best && best.steps.length === 1 && !x.key.startsWith('kill:')) break;
-      const steps = gates(x.entry).filter(step => !passed(step));
+    for (const x of farOf(game, data, sim, plan, { had, styles }).near) {
+      if (best && best.steps.length === 1 && !x.key.startsWith('kill:') && !x.steps) continue;
+      const steps = (x.steps || gates(x.entry)).filter(step => !passed(step));
       if (!steps.length) continue;
       const hours = orElse(() => chainPlan(game, data, sim, walker(sim, steps), { readings, luck, had, rest: false }).hours, () => null);
       if (hours === null) continue;
@@ -594,7 +632,7 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
     // the rungs as the account stands: one for each skill, above its level (a rung passed gives way to the next)
     table = table.filter(c => typeof c.step === 'string' || !passed(c.step));
     // the smithed sets as the account stands: a set measured stays while its pieces are the same
-    if (gear) {
+    if (gear || styles) {
       const sets = nextSets();
       table = table.filter(c => c.set === undefined || sets.some(x => x.key === c.key));
       for (const x of sets) if (!table.some(c => c.key === x.key)) table.push(x);
@@ -689,7 +727,7 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
       if (!c || !(c.gain > 0) || c.rate < least) {
         // the end of the route: the cheapest gate of what the plan still counts at the floor's figures
         const reached = ending ? reachNext(plan) : null;
-        if (!reached) { if (ending && log) log({ i, stuck: farOf(game, data, sim, plan, { had }).all }); return null; }
+        if (!reached) { if (ending && log) log({ i, stuck: farOf(game, data, sim, plan, { had, styles }).all }); return null; }
         for (const step of reached.steps) pending.push({ step, note: { reach: reached.entry } });
         return nextPending(i, plan);
       }

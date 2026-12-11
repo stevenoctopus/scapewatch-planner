@@ -280,6 +280,35 @@ test('an account\'s own dungeon runs (a plan, not the floor): a clear takes its 
   assert.equal(boundModel(own({ raids: {}, hp: 0, food: { 'cook/shrimp': { heal: 5 } } })).columns.find(c => c.id === 'run:feeble').makes['xp:delve'], undefined);
 });
 
+test('a plan pays a kill\'s damage only to the attack skills of the style that dealt it: a fight\'s way has its family, and a training column of a family takes the damage of that family\'s ways alone', () => {
+  const slime = { taskId: 'slime', level: 1, slayXp: 4, hp: 10 };
+  const trains = [{ id: 'strike', family: 'melee', xp: { strike: 1 } }, { id: 'sight', family: 'range', xp: { sight: 1 } }];
+  const ledger = { mine: { closed: true }, slay: { closed: true }, strike: { closed: true }, sight: { closed: true }, focus: { closed: true } };
+  const own = (mobs, entries, more = []) => { const x = base({ encounters: [slime], entries, xpLedger: ledger }); Object.assign(x.best, { mobs, hp: 0, offTask: false, earned: true, damage: { perSecond: 100, fight: false, trains: [...trains, ...more] } }); return x; };
+  // fought with a dagger alone: 100 Strike XP is the damage of 10 kills (10 HP each), 28 s and 1.8 s of respawn each
+  const melee = { slime: { seconds: 28, taken: 0, family: 'melee' } };
+  const r = lowerBound(own(melee, [cape('strike', 100)]));
+  near(r.x.get('kill:slime'), 10);
+  near(r.hours, 10 * 29.8 / 3600);
+  // and no Sight XP comes of those kills
+  assert.throws(() => lowerBound(own(melee, [cape('sight', 100)])), /infeasible|no way|cannot/i);
+  // with a bow as well (a way of the ranged family, 12 s slower a kill): 100 Strike XP and 50 Sight XP are 10 kills
+  // one way and 5 the other, though the quicker way eats nothing
+  const both = { slime: { seconds: 28, taken: 0, food: {}, family: 'melee', ways: [{ seconds: 28, food: {}, family: 'melee' }, { seconds: 40, food: {}, family: 'range' }] } };
+  const two = lowerBound(own(both, [cape('strike', 100), cape('sight', 50)]));
+  near(two.x.get('kill:slime'), 15);
+  near(two.x.get('feed:slime:0'), 10);
+  near(two.x.get('feed:slime:1'), 5);
+  near(two.hours, (15 * 29.8 + 5 * 12) / 3600);
+  // ways of one family: the quickest that uses nothing is still the only one worth having
+  const same = { slime: { seconds: 28, taken: 0, food: {}, family: 'melee', ways: [{ seconds: 28, food: {}, family: 'melee' }, { seconds: 40, food: {}, family: 'melee' }] } };
+  assert.ok(!lowerBound(own(same, [cape('strike', 100)])).model.columns.some(c => c.id.startsWith('feed:')));
+  // a training column with no family (a style the account has no loadout of: still as if it fought as well in it)
+  // takes any damage
+  const far = lowerBound(own(melee, [cape('focus', 100)], [{ id: 'focus', xp: { focus: 1 } }]));
+  near(far.x.get('kill:slime'), 10);
+});
+
 test('a plan counts only what the account earns itself (best.earned): a mob it does not beat and a dungeon it does not clear pay their rolls and runs, but no XP, no damage and no task', () => {
   const slime = { taskId: 'slime', level: 1, slayXp: 4, hp: 10 }, dragon = { taskId: 'dragon', level: 1, slayXp: 400, hp: 5000, spiritXp: 7 };
   const scale = { id: 'mobs/dragon/scale', need: { ways: [{ from: { of: 'lootRoll', encounter: 'dragon' }, chance: 1, count: 3 }] } };

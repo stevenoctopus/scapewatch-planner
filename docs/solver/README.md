@@ -655,6 +655,41 @@ entry below Chaos owned makes a Chaos Platebody in about 39 h (Chaos mob kills f
 Plunder for the gold) and a Chaos Dagger in about 1,115 h (660 Chaos runs to the wipe for one blade). Not done yet:
 the 10M gold pieces and the tier 10 chest pieces (helm_of_the_depths, phantom_gauntlets, nomad_wraps).
 
+A KILL PAYS THE SKILLS OF ITS OWN STYLE (2026-12-11; model.js `style:<family>`; plan.js styleLoadouts,
+withLoadout, currentRates `styles`, a way's `family` and `ammo`; chain.js a step's `on`, loadoutOf; build.js
+madeSet, option `styles`, farOf's `style:<family>`). FAULT found by a what-if of the route's end: the plan of all
+that is left paid the damage of an account's kills to any of the six attack skills, "taken to fight as well in
+another style". The game pays the accuracy or the strength skill of the weapon's own family (COMBAT_STYLE_MAP:
+stab, slash and crush pay Strike or Heft; range and crossbow Sight or Draw; magic and wand Focus or Surge), so
+four of the six attack capes (and their 100M XP each for the cape of all skills) cannot be had with a dagger.
+The game has loadouts for each family (melee_1.., range_1.., magic_1..) and remembers a loadout for each mob, so
+a task can be fought with any of them. Now:
+- Rates: the account fights with its own loadout and with the first loadout of each other family that holds a
+  weapon of the family (styleLoadouts). A mob is beaten by any of them; every way of its fight has its `family`,
+  and a way of a style that shoots has `ammo` { item: what a kill uses up }: one an attack, less what the Arrow
+  or Missile Saver keeps (rules ammo.use, ammo.saver), played with the ammo the loadout wears at hand and made
+  as it is used up (its recipe is a recipe of the plan, like a potion's).
+- Model: a kill's damage is `damage` as before, and the way it was fought makes as many points of
+  `style:<family>` (the feed column of the way where a fight has several, the kill itself where it has one or
+  all its ways are of one family); `train:<skill>` of a family the account fights in uses a point of each. Ways
+  of several families are each worth having, so none of them is the "free" way that drops the others.
+- A style with no loadout is NOT REACHED, like a mob not beaten: its two skills are still paid out of any damage
+  (the old approximation, optimistic), a plan held to a reach (heldReach's `styles`) pays a style newly had as it
+  was paid before, and with `reach` the builder takes its gate when no candidate gains: the first weapon of the
+  style with its ammo (a Leather Bow and Leather Arrows, a Dim Wand and Dim Missiles), made and worn on the
+  style's first loadout. The plan then grows by what the style's skills really cost, which is no loss of the
+  step, as on the day a mob is first beaten.
+- Behind the gate the style's levels (rungs of Sight, Draw, Focus, Surge: paid by the style's own kills) and
+  its sets are candidates: madeSet(tier, family) is the set Craft makes for range (Forage and Craft rungs before
+  it) and Imbue for magic (Invoke and Imbue), with the tier's arrows or missiles and no offhand beside a
+  two-handed weapon, worn on the style's loadout (`on`).
+Rules of thumb and what is not built: the weapon kind is the one held, a bow or a wand where none is (the
+quickest of the style, as the dagger is for melee: kinds are not compared); gems, Chaos and God pieces,
+jewellery and specials are candidates for the account's own loadout alone; dungeons, the Chaos Dungeon and the
+Fortress are played with the account's own loadout alone; a style's gate comes at the end of a route (reach),
+not where it would pay most; Delve XP of a dungeon run does not depend on style, and potions of another style's
+queue are not drunk.
+
 A DUNGEON NOT CLEARED HAS A GATE (strength.js clearFor; build.js gatesOf). An entry that a run of a tiered
 dungeon gives could only be had once the account happened to clear the dungeon; nothing chose a step for getting
 there. Now such an entry has a gate like a mob's drop: the least fight damage whose levels give one clear in the

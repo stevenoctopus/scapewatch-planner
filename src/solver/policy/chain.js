@@ -49,11 +49,22 @@ export function poolDraw(sim, id, { luck = 1 } = {}) {
 const kindOf = step => (typeof step === 'string' ? 'entry' : step.craft !== undefined ? 'craft' : step.pool !== undefined ? 'pool' : step.talent !== undefined ? 'talent' : step.wear !== undefined ? 'wear' : step.drink !== undefined ? 'drink' : 'level');
 /** The items of a craft step: one item or, for a set made as one step, several. */
 export const craftsOf = step => [].concat(step.craft);
+/**
+ * The loadout the gear of a craft or wear step is worn on: the one the step names (`on`), else the account's own,
+ * or for a weapon that does not go there the first loadout of its family (a bow on range_1).
+ */
+export const loadoutOf = (game, sim, step) => {
+  if (step.on) return step.on;
+  const items = (step.wear !== undefined ? [step.wear] : craftsOf(step)).map(id => sim.d.itemsData && sim.d.itemsData[id]).filter(Boolean);
+  const weapon = items.find(it => it.slot === 'mainhand' && !game.G.canEquipOnLoadout(it, sim.loadout));
+  return weapon ? game.G.weaponHomeLoadout(weapon) : sim.loadout;
+};
 const nameOf = step => ({ entry: () => step, craft: () => craftsOf(step).join(' + '), pool: () => 'pool ' + step.pool, talent: () => 'talent ' + step.talent, wear: () => 'wear ' + step.wear, drink: () => 'drink ' + step.drink + (step.needed ? ' as needed' : step.raidsOnly ? ' in raids' : ''), level: () => step.skill + ' ' + step.level })[kindOf(step)]();
 
 /**
  * steps: [step, …] as in order.js: a log entry's id, { skill, level } or { craft: item id } (or { craft: [item ids] }:
- * a set made as one step, so that its pieces share the tasks and the rows they wait for; all are worn after it), { talent: node id,
+ * a set made as one step, so that its pieces share the tasks and the rows they wait for; all are worn after it, on the
+ * loadout the step names with `on` (loadoutOf: gear of another style, { craft: [bow, arrows], on: 'range_1' })), { talent: node id,
  * tree: 'delve' | 'fortify' } (a talent point spent: no hours), { wear: item id } (gear the account owns by a log
  * entry, put on the loadout it fights with: no hours; a special won in the Chaos Dungeon or from a chest, which
  * no rule of thumb chooses, so whoever builds the chain measures it), and { pool: id }: the
@@ -82,7 +93,7 @@ export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wante
   const { G } = game, d = sim.d, skills = sim.account.skills, world = sim.log.world, byId = new Map(sim.log.entries.map(e => [e.id, e]));
   const top = Math.max(...Object.keys(data.xpTable).map(Number));
   const levelAt = (skill, xp, from) => { const max = Math.min(G.maxLevelFor(skill), top); let level = from; while (level < max && xp + 1e-6 >= data.xpTable[level + 1]) level++; return level; };
-  const kind = kindOf;
+  const kind = kindOf, onOf = step => loadoutOf(game, sim, step);
   const out = [];
   let rest = 0, today, far;
   // the step behind the account while `fn` runs, with the XP its answer paid (all put back afterwards)
@@ -133,7 +144,7 @@ export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wante
       }
       if (kind(step) === 'craft' || kind(step) === 'wear') {
         const worn = d.equipmentLoadouts;
-        try { d.equipmentLoadouts = structuredClone(worn); for (const item of kind(step) === 'wear' ? [step.wear] : craftsOf(step)) wear(d, G, () => 1, sim.loadout, item, readings); return gained(); } finally { d.equipmentLoadouts = worn; }
+        try { d.equipmentLoadouts = structuredClone(worn); for (const item of kind(step) === 'wear' ? [step.wear] : craftsOf(step)) wear(d, G, () => 1, onOf(step), item, readings); return gained(); } finally { d.equipmentLoadouts = worn; }
       }
       return gained();
     } finally {
@@ -211,7 +222,7 @@ export function stepCost(game, data, sim, step, opts = {}) {
  */
 export function stepPlan(game, data, sim, step, { readings = PLAN, luck = 1, spent = true, credit = 0, had = null } = {}) {
   const d = sim.d, skills = sim.account.skills, world = sim.log.world;
-  const kind = kindOf, name = nameOf;
+  const kind = kindOf, name = nameOf, onOf = step => loadoutOf(game, sim, step);
   {
     // a pool's step is costed as the entry of the member it gives (`got`, or luck's), asked for as the next new member
     const pooled = kind(step) === 'pool', label = name(step);
@@ -230,12 +241,12 @@ export function stepPlan(game, data, sim, step, { readings = PLAN, luck = 1, spe
     }
     // gear put on: no hours, but the account must own it by now (an entry that gives the item, or the item held)
     if (k === 'wear') {
-      const item = d.itemsData && d.itemsData[step.wear], loadout = (d.equipmentLoadouts || {})[sim.loadout] || {};
+      const item = d.itemsData && d.itemsData[step.wear], loadout = (d.equipmentLoadouts || {})[onOf(step)] || {};
       if (!item || !game.G.EQUIPMENT_SLOTS.includes(item.slot)) throw new Error('chain: ' + label + ': no gear');
       if (!(sim.items.get(step.wear) > 0) && !sim.log.entries.some(e => e.id.endsWith('/' + step.wear) && sim.book.owned.has(e.id))) throw new Error('chain: ' + label + ': not owned when its step comes');
       if (loadout[item.slot] === step.wear) throw new Error('chain: ' + label + ': worn already');
       const worn = d.equipmentLoadouts;
-      try { d.equipmentLoadouts = structuredClone(worn); wear(d, game.G, () => 1, sim.loadout, step.wear, readings); }
+      try { d.equipmentLoadouts = structuredClone(worn); wear(d, game.G, () => 1, onOf(step), step.wear, readings); }
       catch (e) { throw new Error('chain: ' + label + ': ' + e.message.replace(/^gear: /, '')); } finally { d.equipmentLoadouts = worn; }
       return { hours: 0, whole: 0, xp: {}, tasks: {}, model: null, rates: null, x: null, worth: null };
     }
@@ -250,6 +261,9 @@ export function stepPlan(game, data, sim, step, { readings = PLAN, luck = 1, spe
     } else if (k === 'craft') {
       for (const item of craftsOf(step)) {
         if (!world.recipes[item]) throw new Error('chain: no recipe makes ' + item);
+        // (what is made is worn behind the step: a weapon that does not go on the loadout named cannot be had so)
+        const it = d.itemsData && d.itemsData[item];
+        if (it && game.G.EQUIPMENT_SLOTS.includes(it.slot) && !game.G.canEquipOnLoadout(it, onOf(step))) throw new Error('chain: ' + item + ' does not go on ' + onOf(step));
         try { crafting(world, d, () => Infinity, item, { readings }); } catch (e) { throw new Error('chain: ' + e.message.replace(/^craft: /, '') + ' when its step comes'); }
       }
     } else {

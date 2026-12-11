@@ -782,7 +782,7 @@ test('real game: an account\'s own Chaos Dungeon runs in its plan: none before i
   // held to the reach of a plan that did not play it (the builder's measure): no Chaos run of its own
   // held to the reach of a plan before (the builder's measure): a band that plan did not have as its own is still had the cheaper way
   const reach = heldReach(plan), soleOf = r => planInput(g, data, sim, { reach: r }).input.endless.find(x => x.id === 'chaos').sole;
-  assert.deepEqual(reach, { mobs: Object.keys(plan.rates.mobs), raids: [...Object.keys(plan.rates.raids), 'chaos'], bands: sole, tries: Object.keys(plan.rates.raidTries) });
+  assert.deepEqual(reach, { mobs: Object.keys(plan.rates.mobs), raids: [...Object.keys(plan.rates.raids), 'chaos'], bands: sole, tries: Object.keys(plan.rates.raidTries), styles: ['melee'] });
   assert.deepEqual(plan.model.columns.find(x => x.id === 'run:chaos@140').makes['kill:chaos/' + sole.at(-1)], undefined);
   assert.deepEqual([soleOf(reach), soleOf({ ...reach, bands: ['t1'] }), soleOf({ mobs: reach.mobs, raids: reach.raids })], [sole, ['t1'], []]);
 });
@@ -1543,4 +1543,43 @@ test('real game: an account that owns the Master\'s Writ writes a task a day: ea
   sim.book.owned.delete(sim.log.entries.find(e => e.id.endsWith('/masters_writ')).id);
   const without = planOf(g, data, sim, { inputs: true, trades: 'sell' });
   assert.ok(withWrit.hours <= without.hours * (1 + 1e-9), withWrit.hours + ' against ' + without.hours);
+});
+
+test('real game: an account with a bow on its ranged loadout beside its melee set fights a mob either way: each way has its family, the ranged way uses up its arrows, and the damage of a way pays the skills of its own style alone', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), skills = sim.account.skills;
+  for (const k of Object.keys(skills)) sim.account.addXp(k, data.xpTable[50] - skills[k].xp);
+  for (const id of ['titanium_dagger', 'titanium_shield', 'titanium_helmet', 'titanium_platebody', 'titanium_platelegs', 'titanium_gloves', 'titanium_belt']) { sim.items.set(id, 1); sim.equip(sim.loadout, id); }
+  Object.assign(sim.vitals, { hp: sim.d.getEffectiveMaxHP(), spirit: sim.d.getEffectiveMaxSpirit() }); sim.touch();
+  const main = sim.loadout, trained = () => Object.fromEntries(planInput(g, data, sim).input.best.damage.trains.map(t => [t.id, t.family || null]));
+  // the melee set alone: every way of every fight is a melee way, and its damage pays Strike or Heft; the skills
+  // of the styles it has no loadout of are still paid as if it fought as well in them (no family: any damage)
+  const plain = currentRates(g, data, sim);
+  assert.deepEqual(plain.styles.map(s => [s.family, s.loadout]), [['melee', main]]);
+  assert.ok(Object.values(plain.mobs).every(m => m.family === 'melee' && (m.ways || []).every(w => w.family === 'melee' && !w.ammo)));
+  assert.deepEqual(trained(), { strike: 'melee', heft: 'melee', sight: null, draw: null, focus: null, surge: null });
+  // a bow and its arrows on the ranged loadout: the mobs it beats with the bow have a ranged way beside the melee
+  // ones, which uses up arrows (one an attack, less what the Arrow Saver keeps)
+  sim.items.set('scales_bow', 1); sim.items.set('scales_arrow', 1000); sim.equip('range_1', 'scales_bow'); sim.equip('range_1', 'scales_arrow'); sim.touch();
+  const both = currentRates(g, data, sim);
+  assert.equal(sim.loadout, main);
+  assert.deepEqual(both.styles.map(s => [s.family, s.loadout]), [['melee', main], ['range', 'range_1']]);
+  const shot = Object.entries(both.mobs).filter(([, m]) => (m.ways || []).some(w => w.family === 'range'));
+  assert.ok(shot.length > 0);
+  for (const [id, m] of shot) {
+    const ranged = m.ways.filter(w => w.family === 'range'), melee = m.ways.filter(w => w.family === 'melee');
+    assert.ok(ranged.every(w => w.ammo && w.ammo.scales_arrow > 0) && melee.every(w => !w.ammo), id + ' ' + JSON.stringify(m.ways));
+    if (plain.mobs[id]) assert.equal(m.family, 'melee'); // (the way picked first is the main loadout's where that beats the mob)
+  }
+  // Sight and Draw are now paid by the damage of the ranged ways alone
+  assert.deepEqual(trained(), { strike: 'melee', heft: 'melee', sight: 'range', draw: 'range', focus: null, surge: null });
+  // held to the reach of the plan before the bow (heldReach's `styles`), the ranged skills are paid as they were:
+  // a style newly had is no loss of the step that brings it
+  assert.deepEqual([heldReach({ rates: plain }).styles, heldReach({ rates: both }).styles], [['melee'], ['melee', 'range']]);
+  const held = Object.fromEntries(planInput(g, data, sim, { reach: heldReach({ rates: plain }) }).input.best.damage.trains.map(t => [t.id, t.family || null]));
+  assert.deepEqual(held, { strike: 'melee', heft: 'melee', sight: null, draw: null, focus: null, surge: null });
+  const model = boundModel(planInput(g, data, sim, { inputs: true }).input), col = id => model.columns.find(c => c.id === id);
+  assert.equal(col('train:sight').uses['style:range'], 1);
+  assert.equal(col('train:strike').uses['style:melee'], 1);
+  const [mob, m] = shot.find(([id]) => plain.mobs[id]), i = m.ways.findIndex(w => w.family === 'range');
+  assert.ok(col('feed:' + mob + ':' + i).makes['style:range'] > 0 && col('feed:' + mob + ':' + i).uses['item:scales_arrow'] > 0, JSON.stringify(col('feed:' + mob + ':' + i)));
 });

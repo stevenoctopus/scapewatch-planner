@@ -2,7 +2,7 @@
 // plan for every hour it takes comes next. Skips where the game's files are missing.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chainBuild, gatesOf, upgradesOf, farOf } from '../src/solver/policy/build.js';
+import { chainBuild, gatesOf, upgradesOf, farOf, madeSet } from '../src/solver/policy/build.js';
 import { strengthFor, clearFor, CLEARED, bandFor, fortressFor } from '../src/solver/policy/strength.js';
 import { chainPlan, stepCost, poolDraw } from '../src/solver/policy/chain.js';
 import { planOf, planDefaults, heldReach, hadReach, farHours, currentRates } from '../src/solver/policy/plan.js';
@@ -636,4 +636,61 @@ test('real game: where no training or food clears a dungeon, a potion drunk as n
   const drunk = [];
   chainPlan(g, data, sim, i => { if (i === 1) drunk.push(gatesOf(g, data, sim, tablet)); return [gate[0]][i]; }, { rest: false });
   assert.deepEqual(drunk, [[]]);
+});
+
+test('real game: the set of a tier for a style (madeSet): the pieces its skill makes for that style\'s loadout, with its arrows or missiles, and no offhand beside a two-handed weapon', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), recipes = sim.log.world.recipes;
+  const slots = ids => ids.map(id => data.items[id].slot).sort().join();
+  // melee, as before: seven smithed pieces, the dagger where no weapon is held, no whetstone
+  const copper = madeSet(data, sim, 0, 'melee');
+  assert.ok(copper.includes('copper_dagger') && copper.every(id => recipes[id].skill === 'smith' && data.items[id].tier === 0), copper.join());
+  assert.equal(slots(copper), 'belt,body,hands,head,legs,mainhand,offhand');
+  // ranged: Craft's pieces, the bow (two-handed: no buckler beside it) and the tier's arrows
+  const leather = madeSet(data, sim, 0, 'range');
+  assert.ok(leather.includes('leather_bow') && leather.includes('leather_arrow') && leather.every(id => recipes[id].skill === 'craft' && data.items[id].tier === 0), leather.join());
+  assert.equal(slots(leather), 'ammo,belt,body,hands,head,legs,mainhand');
+  // magic: Imbue's pieces, the wand with its ward, and the tier's missiles
+  const dim = madeSet(data, sim, 0, 'magic');
+  assert.ok(dim.includes('dim_wand') && dim.includes('dim_missile') && dim.every(id => recipes[id].skill === 'imbue' && data.items[id].tier === 0), dim.join());
+  assert.equal(slots(dim), 'ammo,belt,body,hands,head,legs,mainhand,offhand');
+  // the weapon of the kind held on that style's loadout, and what is worn there is left out
+  sim.items.set('leather_crossbow', 1); sim.equip('range_1', 'leather_crossbow');
+  const next = madeSet(data, sim, 1, 'range'), same = madeSet(data, sim, 0, 'range');
+  assert.ok(next.some(id => /_crossbow$/.test(id)) && !next.some(id => /_bow$/.test(id)) && next.some(id => data.items[id].slot === 'offhand') && next.every(id => data.items[id].tier === 1), next.join());
+  assert.ok(!same.includes('leather_crossbow') && !same.includes('leather_bow'), same.join());
+});
+
+test('real game: a style the account has no loadout of is not reached (`styles`): the plan still pays its skills out of any damage, farOf names it with its gate (the first weapon of the style and its ammo, on the style\'s loadout), the end of a route takes that gate, and behind it a level of the style\'s skill is a candidate with a gain', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), skills = sim.account.skills;
+  for (const k of Object.keys(skills)) sim.account.addXp(k, data.xpTable[20] - skills[k].xp);
+  sim.items.set('iron_dagger', 1); sim.equip(sim.loadout, 'iron_dagger');
+  Object.assign(sim.vitals, { hp: sim.d.getEffectiveMaxHP(), spirit: sim.d.getEffectiveMaxSpirit() }); sim.touch();
+  const before = JSON.stringify([skills, [...sim.book.owned], sim.d.equipmentLoadouts]);
+  const plan = planOf(g, data, sim, { inputs: true });
+  assert.ok(plan.x.get('train:sight') > 0 && plan.x.get('train:focus') > 0);
+  const bow = { craft: ['leather_bow', 'leather_arrow'], on: 'range_1' }, wand = { craft: ['dim_wand', 'dim_missile'], on: 'magic_1' };
+  const sort = x => ({ ...x, steps: x.steps.map(st => ({ ...st, craft: [...st.craft].sort() })) }), sorted = st => ({ ...st, craft: [...st.craft].sort() });
+  const far = farOf(g, data, sim, plan, { styles: true }), named = far.near.filter(x => x.key.startsWith('style:')).map(sort);
+  assert.deepEqual(named, [{ key: 'style:range', entry: 'capes/sight/cape', steps: [sorted(bow)] }, { key: 'style:magic', entry: 'capes/focus/cape', steps: [sorted(wand)] }]);
+  assert.ok(far.all.includes('train:sight') && far.all.includes('train:surge'));
+  assert.ok(!farOf(g, data, sim, plan).near.some(x => x.key.startsWith('style:')));
+  // the end of a route: of the gates of what is not reached the one of the fewest hours, here a style's (a weapon
+  // and its ammo of the first tier take minutes), told with the entry behind it
+  const built = chainBuild(g, data, sim, { only: [], skills: [], reach: true, styles: true, most: 1 });
+  assert.equal(built.steps.length, 1);
+  const gate = built.steps[0], family = gate.step.on === 'range_1' ? 'range' : 'magic', skill = family === 'range' ? 'sight' : 'focus';
+  assert.deepEqual([sorted(gate.step), gate.reach], family === 'range' ? [sorted(bow), 'capes/sight/cape'] : [sorted(wand), 'capes/focus/cape']);
+  assert.equal(JSON.stringify([skills, [...sim.book.owned], sim.d.equipmentLoadouts]), before);
+  // behind the gate the style is the account's own: its skills are paid by its own kills, so a level of one gains
+  const then = chainBuild(g, data, sim, { first: [gate.step], only: [], skills: [skill], styles: [], most: 2 });
+  assert.deepEqual(then.steps.map(s => s.step.skill || null), [null, skill]);
+  assert.ok(then.steps[1].gain > 0, JSON.stringify(then.steps[1]));
+  // and the style's sets are candidates (`styles` names the styles looked at; `gear` off: no melee set): the
+  // pieces not worn on its loadout, behind the levels of the skills that make them
+  const sets = chainBuild(g, data, sim, { first: [bow], only: [], skills: [], gear: false, styles: ['range'], most: 2 });
+  const set = sets.steps.at(-1);
+  assert.ok(sets.steps.length >= 2 && Array.isArray(set.step.craft) && set.step.on === 'range_1' && set.gain > 0, JSON.stringify(sets.steps.map(s => s.step)));
+  assert.ok(set.step.craft.every(id => sim.log.world.recipes[id].skill === 'craft') && !set.step.craft.includes('leather_bow'));
+  assert.ok(sets.steps.slice(1, -1).every(s => ['forage', 'craft'].includes(s.step.skill) && s.gate === set.step), JSON.stringify(sets.steps.map(s => s.step)));
+  assert.equal(JSON.stringify([skills, [...sim.book.owned], sim.d.equipmentLoadouts]), before);
 });

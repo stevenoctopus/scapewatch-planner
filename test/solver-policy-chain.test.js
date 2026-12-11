@@ -473,3 +473,27 @@ test('real game: what a step crafts is the log\'s first craft of it too: behind 
   assert.deepEqual(again, [0, 0]);
   sim.book.owned.delete(dagger);
 });
+
+test('real game: gear of another style is worn on that style\'s loadout (a step\'s `on`; a weapon goes to its family\'s first loadout by itself): behind a bow and its arrows the account fights with the bow as well, and a Sight level, which no kill of its dagger pays, can be had', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), skills = sim.account.skills, main = sim.loadout;
+  for (const k of Object.keys(skills)) if (k !== 'sight' && k !== 'draw') sim.account.addXp(k, data.xpTable[20] - skills[k].xp);
+  sim.items.set('iron_dagger', 1); sim.equip(main, 'iron_dagger');
+  Object.assign(sim.vitals, { hp: sim.d.getEffectiveMaxHP(), spirit: sim.d.getEffectiveMaxSpirit() }); sim.touch();
+  const bow = { craft: ['leather_bow', 'leather_arrow'], on: 'range_1' }, sight = { skill: 'sight', level: 5 }, before = JSON.stringify(sim.d.equipmentLoadouts);
+  // with the dagger alone no kill pays Sight XP
+  assert.throws(() => chainPlan(g, data, sim, [sight], { rest: false }), /cannot be had|infeasible|no way/i);
+  const seen = [];
+  const chain = chainPlan(g, data, sim, i => { seen.push({ ...((sim.d.equipmentLoadouts || {}).range_1 || {}) }); return [bow, sight][i]; }, { rest: false });
+  assert.equal(chain.steps.length, 2);
+  assert.deepEqual([seen[0], seen[1], seen[2]], [{}, { mainhand: 'leather_bow', ammo: 'leather_arrow' }, { mainhand: 'leather_bow', ammo: 'leather_arrow' }]);
+  // the Sight level is paid by kills fought with the bow, and the arrows they use up are made
+  const step = chain.steps[1];
+  assert.ok(step.hours > 0 && step.xp.sight >= data.xpTable[5] - 1e-6 && !(step.xp.strike > 0), JSON.stringify([step.hours, step.xp]));
+  // the account is left as it was, and the dagger stays where it is
+  assert.equal(JSON.stringify(sim.d.equipmentLoadouts), before);
+  // a bow named with no loadout goes to the ranged one by itself; on a melee loadout it cannot be worn
+  const alone = [];
+  chainPlan(g, data, sim, i => { alone.push({ ...((sim.d.equipmentLoadouts || {}).range_1 || {}) }); return [{ craft: 'leather_bow' }][i]; }, { rest: false });
+  assert.deepEqual(alone[1], { mainhand: 'leather_bow' });
+  assert.throws(() => chainPlan(g, data, sim, [{ craft: 'leather_bow', on: main }], { rest: false }), /does not go on/);
+});

@@ -56,6 +56,7 @@ import { fightSheet, fightOdds, raidOdds, raidRuns, combatXp } from '../sim/figh
 import { fortressOdds } from '../sim/fortress.js';
 import { keeping } from '../sim/kept.js';
 import { potionOf } from '../sim/potions.js';
+import { ammoSaver } from '../sim/ammo.js';
 import { fortressBandChance } from '../entries/index.js';
 import { chaosBandChance } from '../sim/chaos.js';
 import { PLAN } from '../sim/readings.js';
@@ -596,6 +597,31 @@ export function fightsOf(game, data, sim, readings = PLAN) {
 }
 
 /**
+ * The loadouts the account of `sim` fights with: its own (sim.loadout) first, then for every other family (melee,
+ * range, magic: the game's LOADOUT_FAMILY_MAP) the first loadout that holds a weapon of the family:
+ * [{ family, loadout }]. The game remembers a loadout for each mob, so a task can be fought with any of them, and a
+ * kill pays the attack skills of the family it was fought in alone.
+ */
+export function styleLoadouts(game, sim) {
+  const G = game.G, d = sim.d, worn = d.equipmentLoadouts || {}, out = [{ family: G.loadoutFamily(sim.loadout) || 'melee', loadout: sim.loadout }];
+  for (const [family, f] of Object.entries(G.LOADOUT_FAMILY_MAP)) {
+    if (family === 'pvp' || out.some(x => x.family === family)) continue;
+    const loadout = f.loadouts.find(l => { const w = worn[l] && worn[l].mainhand; return !!w && !!d.itemsData[w] && G.weaponFamily(d.itemsData[w]) === family; });
+    if (loadout) out.push({ family, loadout });
+  }
+  return out;
+}
+
+/** fn() with the account of `sim` on loadout `loadout`, put back on its own after. */
+export function withLoadout(sim, loadout, fn) {
+  const own = sim.loadout;
+  if (loadout === own) return fn();
+  sim.loadout = loadout;
+  if (sim.touch) sim.touch();
+  try { return fn(); } finally { sim.loadout = own; if (sim.touch) sim.touch(); }
+}
+
+/**
  * The account of `sim` drinks combat potion `potionId` in its fights from now on (sim.drinks: { queue: potion }; a
  * plan's setting, not a potion drunk): the potion is in effect in its queue without end, so the dry fights and
  * runs are played with it, and a plan that counts what things take prices every attack it lasts (currentRates'
@@ -669,10 +695,15 @@ const fightStamp = (sim, readings) => {
  * each setting of `food.settings`. Each: fightOdds' figures, `carried` (the food
  * ids), `eat` ({ threshold, maxWaste }), `fed` ({ food id: the bites of a life that use up a food; the HP the lives
  * ended short by is owed with them, in the food cheapest per HP }), `cost` (the seconds of a kill with the making
- * of its food: an estimate to choose by, the plan prices the food itself).
+ * of its food: an estimate to choose by, the plan prices the food itself), and for a style that shoots `shots`
+ * ({ item: the ammo its loadout wears, each: what an attack uses up of it }; the fight is played with it at hand).
  */
 export function fightOptions(game, data, sim, e, { food = fightFood(game, sim), readings = PLAN } = {}) {
-  const sheet = fightSheet(sim.d, game.G, game.modules, data.mobTypes[e.mobs[0].mobType], { loadout: sim.loadout, held: id => sim.items.get(id) || 0, readings });
+  // (the ammo the loadout wears is at hand: the plan makes it as it is used up, `shots`)
+  const wornAmmo = ((sim.d.equipmentLoadouts || {})[sim.loadout] || {}).ammo || null;
+  const sheet = fightSheet(sim.d, game.G, game.modules, data.mobTypes[e.mobs[0].mobType], { loadout: sim.loadout, held: id => sim.items.get(id) || (id === wornAmmo ? 1 : 0), readings });
+  // (an attack takes one, less what the Arrow or Missile Saver keeps: rules ammo.use, ammo.saver)
+  const shots = sheet.ammo ? { item: sheet.ammo, each: 1 - ammoSaver(sim.d, game.G, sim.d.itemsData[sheet.ammo].ammoType, registered('ammo.saver').value.perItem) } : null;
   const priced = food.foods.length > 1 && food.foods.every(f => f.seconds !== undefined);
   const own = { threshold: food.threshold, maxWaste: food.maxWaste }, perHp = f => (f.seconds || 0) / f.heal;
   // (alone: the food cheapest to make per HP and every food that heals more; one that heals less is dearer and bites smaller)
@@ -686,7 +717,7 @@ export function fightOptions(game, data, sim, e, { food = fightFood(game, sim), 
     const fed = Object.fromEntries(Object.entries(o.bites).map(([id, n]) => [id, n * (1 - (food.saver || 0))]));
     if (o.short > 0 && foods.length) { const top = foods.reduce((a, b) => (perHp(b) < perHp(a) ? b : a)); fed[top.id] = (fed[top.id] || 0) + o.short / top.heal * (1 - (food.saver || 0)); }
     const making = Object.entries(fed).reduce((t, [id, n]) => t + n * (foods.find(f => f.id === id).seconds || 0), 0);
-    return { ...o, carried: foods.map(f => f.id), eat, fed, cost: o.killed > 0 ? (o.seconds + making) / o.killed : Infinity, node: e.nodeId, skills: sheet.skills, potionStyle: sheet.potionStyle };
+    return { ...o, carried: foods.map(f => f.id), eat, fed, cost: o.killed > 0 ? (o.seconds + making) / o.killed : Infinity, node: e.nodeId, skills: sheet.skills, potionStyle: sheet.potionStyle, ...(shots ? { shots } : {}) };
   });
 }
 
@@ -1183,10 +1214,19 @@ export function currentRates(game, data, sim, readings = PLAN, { walk = true, or
   // (a mob it beats: the kill at the time, the food and the auto-eat setting of the way picked; `ways`, where it is
   // beaten more ways than one: each way's time, food and potions a kill, for the plan to choose among, and the
   // kill's own time then the quickest way's)
-  const wayOf = o => ({ seconds: o.seconds / o.killed, food: Object.fromEntries(Object.entries(o.fed).map(([item, n]) => [item, n / o.killed])), eat: o.eat, carried: o.carried, ...(inFights ? drunk({ [o.potionStyle]: o.attacks.player, defensive: o.attacks.mob }, o.killed) : {}) });
-  for (const [id, o] of Object.entries(fights)) if (o.killed >= BEATEN) {
-    const ways = (o.ways || []).length > 1 ? o.ways.map(wayOf) : null, pick = wayOf(o);
-    mobs[id] = { ...pick, taken: o.taken / o.killed, ...(ways ? { seconds: Math.min(...ways.map(w => w.seconds)), ways } : {}) };
+  // (the loadouts it fights with, styleLoadouts: its own, whose fights `fights` are, and one for each other style it
+  // holds a weapon of. A mob is beaten by any of them; a way of its fight has the `family` it is fought in, and the
+  // way picked first is its own loadout's where that beats the mob. `ammo`: what a kill uses up of the loadout's
+  // arrows or missiles)
+  const styles = styleLoadouts(game, sim).map((s, i) => ({ ...s, fights: i ? withLoadout(sim, s.loadout, () => fightsOf(game, data, sim, readings)) : fights }));
+  for (const s of styles) s.skills = Object.values(s.fights).map(f => f.skills).find(Boolean) || null;
+  const wayOf = (o, family) => ({ seconds: o.seconds / o.killed, food: Object.fromEntries(Object.entries(o.fed).map(([item, n]) => [item, n / o.killed])), eat: o.eat, carried: o.carried, family,
+    ...(o.shots ? { ammo: { [o.shots.item]: o.attacks.player * o.shots.each / o.killed } } : {}), ...(inFights ? drunk({ [o.potionStyle]: o.attacks.player, defensive: o.attacks.mob }, o.killed) : {}) });
+  for (const id of new Set(styles.flatMap(s => Object.keys(s.fights)))) {
+    const sides = styles.map(s => [s.family, s.fights[id]]).filter(([, o]) => o && o.killed >= BEATEN);
+    if (!sides.length) continue;
+    const [family, o] = sides[0], all = sides.flatMap(([f, x]) => ((x.ways || []).length ? x.ways : [x]).map(w => wayOf(w, f)));
+    mobs[id] = { ...wayOf(o, family), taken: o.taken / o.killed, ...(all.length > 1 ? { seconds: Math.min(...all.map(w => w.seconds)), ways: all } : {}) };
   }
   // food: what one item an activity makes heals now, and the HP at hand (the account's own and its food's)
   const heal = healOf(game, d), food = {};
@@ -1214,7 +1254,7 @@ export function currentRates(game, data, sim, readings = PLAN, { walk = true, or
   if (sim.raidHp) for (const r of data.raids || []) if (!r.endless && r.bossWave) raidXp[r.id] = sim.raidHp(r.id) * (G.RAID_DELVE_XP_TIER_MULT[r.id] || 0) * (1 + bonus('delve')) + (G.RAID_DELVE_COMPLETION_XP[r.id] || 0);
   const speed = walkSpeed(d, G, modules), pixelsPerSecond = speed.base * (1 + speed.bonus);
   const walked = sim.clock >= 3600 ? sim.walked.seconds / sim.clock : 0.5;
-  const rates = { ...best, skilling, activity, taskSize, slaySize: sim.queue.sizeRange('mob:' + data.encounters.find(e => e.isSlay).taskId), slay, xpBonus: bonus, bag: bagSlots(d, G), fights, mobs, food, hp, foodHeld, raidOdds: dungeons, raids, raidTries, raidXp,
+  const rates = { ...best, skilling, activity, taskSize, styles: styles.map(x => ({ family: x.family, loadout: x.loadout, skills: x.skills })), slaySize: sim.queue.sizeRange('mob:' + data.encounters.find(e => e.isSlay).taskId), slay, xpBonus: bonus, bag: bagSlots(d, G), fights, mobs, food, hp, foodHeld, raidOdds: dungeons, raids, raidTries, raidXp,
     walk: { ...best.walk, bonus: speed.bonus, pixelsPerSecond }, walkXpPerHour: walked * pixelsPerSecond * 3600 / G.VIGOR_XP_PER_PIXELS * (1 + bonus('vigor')),
     offTask: false, optimistic: ['combat', 'raids'] };
   // the Barter panel as the account has it today: none below the level that opens it, then the XP of a panel
@@ -1602,15 +1642,19 @@ export function planInput(game, data, sim, { readings = PLAN, only = null, now =
     input.raids = input.raids.filter(r => rates.raids[r.id]); input.endless = input.endless.filter(r => r.own).map(r => ({ ...r, own: Array.isArray(r.own) ? r.own.map(o => ({ ...o, alone: true })) : { ...r.own, alone: true } })); input.rules = { ...input.rules, panel: inputs && input.rules.panel && input.rules.panel.ways ? input.rules.panel : null };
     // damage is what the kills of the mobs it beats deal (no hour of hitting at the top rate), and a point of it
     // pays what the simulator pays on a task that is not Lucky, to either skill of the style it fights with
-    const style = Object.values(rates.fights).map(f => f.skills).find(Boolean);
-    const trains = style ? ['acc', 'str'].map(train => ({ id: style[train], xp: combatXp(game.G, 1, { skills: style, train, bonus: rates.xpBonus, readings }) })) : [];
+    // (each style it has a loadout of: the damage of that style's ways, model.js `style:<family>`)
+    const trains = (rates.styles || []).filter(x => x.skills).flatMap(x => ['acc', 'str'].map(train => ({ id: x.skills[train], family: x.family, xp: combatXp(game.G, 1, { skills: x.skills, train, bonus: rates.xpBonus, readings }) })));
     input.best = { ...input.best, damage: trains.length ? { fight: false, trains } : null };
   } else if (rates.earned.kills) {
     // the plan of everything, of an account that beats a mob: its damage is what its kills deal too (no hour of
     // hitting at the top rate), each share as the simulator pays it on a task that is not Lucky. It is taken to
-    // fight as well in another style as in the one it wears: every attack skill can be paid (an approximation)
+    // fight as well in a style it has no loadout of as in the ones it has: the attack skills of such a style can be
+    // paid by any damage (an approximation); the skills of a style it has a loadout of (rates.styles) take the
+    // damage dealt in that style alone (`family`)
+    // (`reach`: held to the styles of the plan before, a style newly had is still paid as it was)
+    const fought = new Map((rates.styles || []).filter(x => x.skills && (!reach || !reach.styles || reach.styles.includes(x.family))).flatMap(x => [[x.skills.acc, x.family], [x.skills.str, x.family]]));
     const trains = Object.values(game.G.COMBAT_STYLE_MAP).flatMap(m => { const skills = { acc: m.accSkill, str: m.strSkill };
-      return ['acc', 'str'].map(train => ({ id: skills[train], xp: combatXp(game.G, 1, { skills, train, bonus: rates.xpBonus, readings }) })); });
+      return ['acc', 'str'].map(train => ({ id: skills[train], ...(fought.has(skills[train]) ? { family: fought.get(skills[train]) } : {}), xp: combatXp(game.G, 1, { skills, train, bonus: rates.xpBonus, readings }) })); });
     input.best = { ...input.best, damage: { ...input.best.damage, fight: false, trains: [...new Map(trains.map(t => [t.id, t])).values()] } };
   }
   // inputs: every processing action takes its input (or runs on scraps), what is held is at hand, and the recipes
@@ -1649,6 +1693,7 @@ export function planInput(game, data, sim, { readings = PLAN, only = null, now =
     };
     crafts.forEach(id => add(id));
     Object.values(sim.drinks || {}).forEach(id => add(id)); // the potions it drinks in its fights are made as they are used up
+    for (const m of Object.values(rates.mobs)) for (const w of m.ways || [m]) for (const id of Object.keys(w.ammo || {})) add(id); // and so are the arrows and missiles its fights use up
     // The first crafts and finishes the log asks for (`firsts`; in a plan of all that is left): each is a recipe
     // of the plan whose craft makes the entry's own unit (model.js), so the plan makes it once of its materials.
     // One whose materials the plan has no source of (not gathered, processed, sold at a stall, dropped, left by
@@ -1737,7 +1782,7 @@ export const hadReach = plan => {
   return { mobs: own(plan.rates.mobs), raids: own(plan.rates.raids), bands: plan.rates.chaosSole || [] };
 };
 
-export const heldReach = plan => ({ mobs: Object.keys(plan.rates.mobs), raids: [...Object.keys(plan.rates.raids), ...(plan.rates.chaos ? [plan.rates.chaos.raid] : [])], bands: plan.rates.chaosSole || [], tries: Object.keys(plan.rates.raidTries || {}) });
+export const heldReach = plan => ({ mobs: Object.keys(plan.rates.mobs), raids: [...Object.keys(plan.rates.raids), ...(plan.rates.chaos ? [plan.rates.chaos.raid] : [])], bands: plan.rates.chaosSole || [], tries: Object.keys(plan.rates.raidTries || {}), styles: (plan.rates.styles || []).map(x => x.family) });
 
 /**
  * A plan kept until it is stale: `solve(sim)` (for the real game: sim => planOf(game, data, sim)) runs again only

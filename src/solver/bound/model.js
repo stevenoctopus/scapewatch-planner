@@ -10,7 +10,7 @@
 //   kill:<mob>                 a clear on a slay task     luckykill:<mob>            the same on a Lucky slay task
 //                              (the kill, a corrupted re-kill when it happens, and the wait for the respawn)
 //   fight                      an hour of hitting a mob, on a task or off it, at the top damage rate
-//   train:<skill>              a point of damage paid out as XP with that attack skill chosen (no time)
+//   train:<skill>              a point of damage paid out as XP with that attack skill chosen (no time; a plan: of the damage dealt in the skill's style, `style:<family>`)
 //   run:<raid>                 one run of a tiered dungeon (the waits between its waves)
 //   run:<raid>@<waves>         one run of an endless raid that lasts until that wave arrives
 //                              (run:<raid> for an endless raid too: one run at an account's own figures, a plan)
@@ -97,7 +97,7 @@ const wayUnit = w => w.feat && w.feat.deposits !== undefined ? { of: 'deposits',
  *          chance?(band, wave), steadyFrom?, missing?: { unit kind: why it has no column },
  *          own?: { seconds, hits: { band: n }, kills?: { band: n }, reach: { wave: share of runs }, deposits: { least: share of runs }, xp: { skill: amount }, hp?, as?, alone? } (a plan: one run at an account's own figures), or several such, each `as` a name }],
  *          quests?: [{ id, levels?: { skill: level }, runs?: [raid id], reach?: [{ raid, wave }], gold? (its reward's: counted with input.gold only) }],
- *          best (best.js bestEver; best.walkXpPerHour and best.damage: { perSecond, fight?: false, trains: [{ id, xp: { skill: XP per point of damage } }] } are optional), gifts (best.js gifts), xpForLevel(level), rules: { luckyXp,
+ *          best (best.js bestEver; best.walkXpPerHour and best.damage: { perSecond, fight?: false, trains: [{ id, family?, xp: { skill: XP per point of damage } }] } are optional), gifts (best.js gifts), xpForLevel(level), rules: { luckyXp,
  *          optionsPerRow, rerollCost, creditsPerTask: { skilling, slay }, slotsPerDay, optionRollsPerDay, reKillRolls,
  *          reKillXp, chaosTaskRolls, reducer, extender, panel?: { skill, xp, cost, creditsPerTask, creditsPerSlayTask } }, xpLedger: { skill: { closed, sources?, missing? } } }
  * Returns the economy { resources, columns, needs } and entryNeeds: Map(entry id → [need id]).
@@ -391,9 +391,11 @@ export function boundModel(input) {
   // that rate to the wait, and a point of damage, wherever it is dealt, takes its share of a second.
   const earned = best.earned === true ? { kills: true, delve: true } : best.earned || {}; // (a plan: { kills, delve }, each where the account has a source of its own)
   const dmg = best.damage, damage = dmg && declare('damage', { closed: true, sources: ['kills on a slay task: the mob\'s HP', 'fight time at the top damage rate'] });
+  const styleOf = family => declare('style:' + family, { closed: true, sources: ['the damage of kills fought in that style'] });
   // (a plan that counts what things take: the potions an account drinks in its fights, `potions` { item: how many
   // of it a kill, a clear or a try uses up } on its own figures, are things to have or to make)
-  const drunk = (own, times = 1) => (best.inputs && own && own.potions ? Object.fromEntries(Object.entries(own.potions).map(([id, n]) => [itemRes(id), n * times])) : {});
+  // (and the arrows or missiles a kill of a style that shoots uses up, `ammo` { item: how many a kill })
+  const drunk = (own, times = 1) => (best.inputs && own && (own.potions || own.ammo) ? Object.fromEntries(Object.entries({ ...own.potions, ...own.ammo }).map(([id, n]) => [itemRes(id), n * times])) : {});
   for (const m of encounters) {
     // an account's own odds against this mob, where given: the fight's mean time and the HP it costs (the re-kill of a corrupted mob too)
     // (`both`: the floor's way stays beside its own, as `kill:<id>@far`; `best.earned`, a plan: a mob with no odds
@@ -405,12 +407,19 @@ export function boundModel(input) {
     // way's: the kill uses a `meal:<mob>`, and a meal is had any of the ways, `feed:<mob>:<i>`: that way's food and
     // potions, and the seconds it is slower. The plan chooses the way, and can mix them: each task is fed one way)
     // A way that is the quickest and uses nothing is the only one worth having: the kill then asks no meal.
-    const feeds = own && own.ways && own.ways.length > 1 ? own.ways.map((w, i) => ({ i, more: Math.max(0, w.seconds - own.seconds) / HOUR, uses: { ...eaten(w), ...drunk(w) } })) : null;
-    const free = !!feeds && feeds.some(w => !(w.more > 0) && !Object.keys(w.uses).length), fedBy = feeds && !free ? feeds : null;
+    // (a way fought in a style of its own, `family`: the damage of its kills is that family's, `style:<family>`, a
+    // point for each point of damage, which a training column of the family asks beside the damage: the damage of a
+    // dagger's kills pays no Sight XP. Ways of several families are each worth having, so none of them is `free`)
+    const feeds = own && own.ways && own.ways.length > 1 ? own.ways.map((w, i) => ({ i, more: Math.max(0, w.seconds - own.seconds) / HOUR, uses: { ...eaten(w), ...drunk(w) }, family: w.family })) : null;
+    const mixed = !!feeds && new Set(feeds.map(w => w.family)).size > 1;
+    const free = !!feeds && !mixed && feeds.some(w => !(w.more > 0) && !Object.keys(w.uses).length), fedBy = feeds && !free ? feeds : null;
     const meal = fedBy ? declare('meal:' + m.taskId, { closed: true, sources: ['the ways its fight is fed'] }) : null;
     const c = s.corruption || 0, fight = own ? own.seconds * (1 + c) : dmg ? (m.hp || 0) / dmg.perSecond : 0;
     const lost = !own || free ? {} : fedBy ? { [meal]: 1 + c } : { ...(own.food ? eaten(own, 1 + c) : { [hp]: own.taken * (1 + c) }), ...drunk(own, 1 + c) };
-    if (fedBy) for (const w of fedBy) columns.push({ id: 'feed:' + m.taskId + ':' + w.i, hours: w.more, makes: { [meal]: 1, [slot]: slotsPerHour * w.more }, uses: w.uses });
+    const styled = family => (family && fight && damage ? styleOf(family) : null);
+    if (fedBy) for (const w of fedBy) columns.push({ id: 'feed:' + m.taskId + ':' + w.i, hours: w.more, makes: { [meal]: 1, [slot]: slotsPerHour * w.more, ...(styled(w.family) ? { [styled(w.family)]: m.hp / (1 + c) } : {}) }, uses: w.uses });
+    // (fought one way, or its ways all of one family: the kill's damage is that family's)
+    const family = own && !fedBy ? own.family || (feeds && feeds[0].family) : null;
     const tasks = (1 + c) * counts / slaySize.min;
     // (the walk to the mob, own.walk seconds a task: a kill carries the share of the task it is)
     const walk = walkOf(own && own.walk, tasks);
@@ -427,6 +436,7 @@ export function boundModel(input) {
       if (gold && !far && input.gold.kills && input.gold.kills[m.taskId]) out[gold] = out['lootRoll:' + m.taskId] * input.gold.kills[m.taskId]; // (a plan: the gold row of its loot table)
       out['task:slay'] = tasks;
       if (fight && damage) out[damage] = m.hp;
+      if (styled(family)) out[styled(family)] = m.hp;
       if (panel) out[credit] = tasks * panel.creditsPerSlayTask;
       // Spirit XP is flat per kill. Whether a Lucky task doubles it like Slay XP is not published (rule
       // spirit.luckyXp), so the bound doubles it.
@@ -587,7 +597,8 @@ export function boundModel(input) {
     for (const t of dmg.trains) {
       const makes = {};
       for (const [skill, amount] of Object.entries(t.xp)) xpMakes(skill, 1, amount, makes);
-      columns.push({ id: 'train:' + t.id, hours: 0, uses: { [damage]: 1 }, makes });
+      // (`family`, a plan: the skill of a style the account fights in takes the damage dealt in that style alone)
+      columns.push({ id: 'train:' + t.id, hours: 0, uses: { [damage]: 1, ...(t.family ? { [styleOf(t.family)]: 1 } : {}) }, makes });
     }
   }
   // ---- reroll credits that come by the clock (a plan: the thank-you reward) ----
