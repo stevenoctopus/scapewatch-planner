@@ -190,6 +190,9 @@ export function boundModel(input) {
       columns.push({ id: 'within:' + w.id, hours: 0, uses: { ['queue:' + w.of]: 1 }, makes: offers(w, 0) });
     }
   }
+  // the Master's Writ: one a day where it is owned (rules.writsPerDay), the one ready today at hand
+  // (rules.writsAtHand); every column makes the day's share of it by its time (set where the columns are done)
+  const writ = queue && ((rules.writsPerDay || 0) > 0 || (rules.writsAtHand || 0) > 0) ? declare('slot:writ', { closed: true, free: rules.writsAtHand || 0, sources: ['the Master\'s Writ of each day'] }) : null;
   // what `tasks` tasks of these keys take of the queue and bring to it, written into a column's makes and uses
   const queued = (col, keys, kind) => {
     if (!queue) return col;
@@ -275,7 +278,8 @@ export function boundModel(input) {
     const weight = (a.loot || []).reduce((t, r) => t + r.weight, 0);
     const pays = gold && input.gold.makes && input.gold.makes[a.skill + '/' + a.id], stall = gold && input.gold.costs && input.gold.costs[a.skill + '/' + a.id];
     // `scrap`: the action runs on scraps (rule process.scraps): its XP divided, the task moved on, nothing made
-    const make = (times, lucky, scrap = false) => {
+    // (`S`, `walk`: the size and the walk of the tasks these actions end, where they are not the activity's own: a written task)
+    const make = (times, lucky, scrap = false, S = size.min, walk = b.walk) => {
       const items = (1 + b.double) * (lucky ? 1 : got), xpAction = (whole(a.xp * (1 + b.xpBonus)) * items + (lucky ? 0 : b.failXp || 0)) / (scrap ? b.scrapDivisor : 1);
       // (a Lucky cooldown is `times` actions, each at the Lucky XP: rule lucky.progress, measured)
       const m = xpMakes(a.skill, a.level, xpAction * (lucky ? rules.luckyXp * times : 1));
@@ -290,10 +294,10 @@ export function boundModel(input) {
       // (a cooldown that worked rolls once for a step of a scroll, a Lucky one once too: rule scroll.discoverRoll as planned)
       const stepBy = steps && steps.by && steps.by[a.skill + '/' + a.id];
       if (stepBy && !scrap) m[stepRes(a.tier + 1)] = (lucky ? 1 : times * got) * stepBy;
-      const tasks = times * items / size.min;
+      const tasks = times * items / S, way = walkOf(walk, tasks);
       m[countable('task:skilling')] = tasks; m[countable('task:skilling/t' + a.tier)] = tasks;
-      m[slot] = slotsPerHour * (hours + walked(tasks).seconds / HOUR) + (lucky ? 0 : f('skilling') * tasks);
-      for (const [res, n] of Object.entries(walked(tasks).makes)) m[res] = (m[res] || 0) + n;
+      m[slot] = slotsPerHour * (hours + way.seconds / HOUR) + (lucky ? 0 : f('skilling') * tasks);
+      for (const [res, n] of Object.entries(way.makes)) m[res] = (m[res] || 0) + n;
       if (panel && a.skill === panel.skill) m[credit] = tasks * panel.creditsPerTask;
       if (food && !scrap) m[hp] = food.heal * times * items;
       if (food && !scrap && !best.inputs) m[foodRes(a.id)] = times * items;
@@ -311,10 +315,10 @@ export function boundModel(input) {
     const eats = (times, lucky) => (stall ? { [gold]: lucky ? stall.lucky : stall.action } : (food || best.inputs) && a.input ? { [itemRes(a.input)]: taken(times, lucky) } : {});
     // `task`: what of the column comes by the finished task ({ per: tasks in one unit of the column, makes: what one
     // task brings }), so that who values one whole task (policy/value.js) can tell it from its actions
-    const byTask = (times, lucky) => {
+    const byTask = (times, lucky, S = size.min) => {
       const makes = { 'task:skilling': 1, ['task:skilling/t' + a.tier]: 1, [slot]: lucky ? 0 : f('skilling') };
       if (panel && a.skill === panel.skill) makes[credit] = panel.creditsPerTask;
-      return { per: times * (1 + b.double) * (lucky ? 1 : got) / size.min, makes };
+      return { per: times * (1 + b.double) * (lucky ? 1 : got) / S, makes };
     };
     const blind = stall && stall.unknown; // (a stall whose wares are not known: on scrap coins only)
     // (a column's time with the walk of its tasks)
@@ -330,6 +334,16 @@ export function boundModel(input) {
     // a Lucky cooldown: two actions that cannot fail, each at twice the XP and each counting toward its task, so
     // it takes two actions' share of the task's slot
     if (!blind) columns.push(timed({ id: 'lucky:' + a.skill + '/' + a.id, hours, makes: make(2, true), uses: { [slot]: 2 * Math.max(0, 1 - f('skilling')) / size.max, ...eats(2, true) }, task: byTask(2, true) }));
+    // the Master's Writ (b.written: [{ size, walk }], the sizes it can be written at, each with its walk to the place
+    // chosen; a plan with the queue and a writ of the day): the task on a row is replaced by one of this
+    // activity. Its actions are the activity's own; the task takes a row as any task does but no option of its
+    // activity, takes a writ, is of the writ's size, and is never Lucky (rule queue.writ as the plan reads it)
+    if (writ && !blind) (b.written || []).forEach((w, i) => {
+      const task = byTask(1, false, w.size), way = walkOf(w.walk, task.per);
+      const col = queued({ id: 'write:' + a.skill + '/' + a.id + (i ? '~' + i : ''), hours: hours + way.seconds / HOUR, makes: make(1, false, false, w.size, w.walk), uses: eats(1, false), task, ...(way.seconds > 0 ? { walk: way } : {}) }, [], 'skilling');
+      col.uses[writ] = task.per;
+      columns.push(col);
+    });
     // tasks rolled small (b.small: { size, walk }, a plan's quantity lever down): the actions of the columns above
     // end tasks of the size they have; with the lever down the same actions end more tasks. `small:` is one task
     // more: `room:` holds how many there can be (a task of S actions is S / small.size small ones; a Lucky task
@@ -709,6 +723,8 @@ export function boundModel(input) {
     if (clock.gold) c.makes[gold] = (c.makes[gold] || 0) + clock.gold * c.hours;
     if (clock.xp) for (const [k, v] of Object.entries(xpMakes('alms', 1, clock.xp * c.hours))) c.makes[k] = (c.makes[k] || 0) + v;
   }
+  // (the writ comes by the day, whatever the time is spent on: every column makes the day's share by its hours)
+  if (writ && rules.writsPerDay > 0) for (const c of columns) if (c.hours > 0) { c.makes = { ...c.makes }; c.makes[writ] = (c.makes[writ] || 0) + rules.writsPerDay / 24 * c.hours; }
   return { resources, columns, needs, entryNeeds };
 }
 

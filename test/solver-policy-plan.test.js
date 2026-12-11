@@ -991,6 +991,8 @@ test('the tasks an answer finishes, by skill: a fight\'s are Slay\'s, the small 
   const columns = [col('do:mine/copper', 0.1), col('small:mine/copper', 1), col('lucky:fish/perch', 0.2), col('kill:slime', 0.05), col('luckykill:slime', 0.05), col('small:mob:slime', 1), { id: 'donate' }];
   const x = new Map([['do:mine/copper', 100], ['small:mine/copper', 4], ['lucky:fish/perch', 10], ['kill:slime', 40], ['luckykill:slime', 20], ['small:mob:slime', 3], ['donate', 5]]);
   assert.deepEqual(tasksBySkill(columns, x), { mine: 14, fish: 2, slay: 6 });
+  // a written task (the Master's Writ) is a finished task of its skill like any other, at either size
+  assert.deepEqual(tasksBySkill([col('write:mine/copper', 0.05), col('write:mine/copper~1', 0.2)], new Map([['write:mine/copper', 40], ['write:mine/copper~1', 10]])), { mine: 4 });
 });
 
 test('real game: a plan has the Reducer and the Extender as the account wears them on the loadout it fights with, not the best of each as the floor has', { skip }, () => {
@@ -1401,4 +1403,36 @@ test('real game: an account that owns Trader\'s Charm flips a row of every panel
   // the ways by a plan's own prices flip rows too
   const id = panelPriced(g, sim, owned), way = planInput(g, data, sim, { inputs: true, queue: false }).rates.panel.ways.find(w => w.id === id);
   assert.ok(way.traded > 0.98 && way.traded <= 1, way.id + ' ' + way.traded); // (a few panels are worth no trade at those prices, flipped or not)
+});
+
+test('real game: an account that owns the Master\'s Writ writes a task a day: each activity it has the level for, at a place it has stood at, can be written at the writ\'s own size (its lever up or down) with the walk to the nearest such place; the plan has a writ a day and today\'s at hand', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), G = g.G;
+  const key = 'fish/raw_shrimp', a = sim.log.world.activities.get(key);
+  const read = (over = {}) => planInput(g, data, sim, { inputs: true, ...over });
+  // not owned: no writ, nothing written
+  const none = read();
+  assert.deepEqual([none.input.rules.writsPerDay || 0, none.input.rules.writsAtHand || 0, none.rates.activity[key].written], [0, 0, undefined]);
+  sim.book.owned.add(sim.log.entries.find(e => e.id.endsWith('/masters_writ')).id);
+  // owned, but the account has stood at none of the activity's places: a writ a day, nothing of shrimp to write
+  const far = read();
+  assert.deepEqual([far.input.rules.writsPerDay, far.input.rules.writsAtHand, far.rates.activity[key].written], [1, 1, undefined]);
+  assert.equal(read({ now: true, only: [], spent: true }).input.rules.writsAtHand, 0); // (a step of a chain: today's was at hand once)
+  // having stood at two of its places: written at the lever's top and bottom, each a task of the middle size of
+  // the lever's range, with the walk to the nearer place (the way there and the trips to the bank of that size)
+  for (const n of a.nodes.slice(0, 2)) sim.seen.add(n);
+  sim.touch();
+  const w = read().rates.activity[key].written;
+  const middle = lever => { const r = sim.queue.sizeRange(key, lever); return (r.min + r.max) / 2; };
+  assert.deepEqual(w.map(x => [x.lever, x.size]), [[G.LEVER_MAX, middle(G.LEVER_MAX)], [G.LEVER_MIN, middle(G.LEVER_MIN)]]);
+  assert.ok(w[0].size > w[1].size && w[0].walk >= w[1].walk && w[1].walk > 0, JSON.stringify(w));
+  sim.seen.delete(a.nodes[1]); sim.touch();
+  const one = read().rates.activity[key].written;
+  assert.ok(one[0].walk >= w[0].walk - 1e-9, one[0].walk + ' against ' + w[0].walk); // (one place fewer to choose from: no nearer)
+  // the plan's model has the written task, and a plan with it is no longer than one without
+  const cols = boundModel(read().input).columns.filter(c => c.id.startsWith('write:')).map(c => c.id);
+  assert.deepEqual(cols, ['write:' + key, 'write:' + key + '~1']);
+  const withWrit = planOf(g, data, sim, { inputs: true, trades: 'sell' });
+  sim.book.owned.delete(sim.log.entries.find(e => e.id.endsWith('/masters_writ')).id);
+  const without = planOf(g, data, sim, { inputs: true, trades: 'sell' });
+  assert.ok(withWrit.hours <= without.hours * (1 + 1e-9), withWrit.hours + ' against ' + without.hours);
 });

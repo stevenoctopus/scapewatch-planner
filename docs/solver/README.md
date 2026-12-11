@@ -1273,7 +1273,7 @@ Bounty Seal and two days of them at hand (the most the game allows). A plan had 
 owns neither, got two Lucky tasks a day and four at hand, and a chain got those four anew at every step (Vigor
 10 as 272 Lucky cooldowns). Now a plan counts a slot a day for each of the two tools the account owns
 (queue.toolsOwned), the ones ready today at hand (queue.toolsReady; model.js rules.slotsAtHand), the writ as no
-offer (queue.writ as the plan reads it), and with `spent` (every step of a chain) nothing that is there only
+offer that may roll Lucky (queue.writ as the plan reads it; the task it writes: THE MASTER'S WRIT IN A PLAN), and with `spent` (every step of a chain) nothing that is there only
 once: no tool ready today, no offer bought with the reroll credits held, no Lucky task waiting in the queue.
 Readings (new account, the first steps of the chain of 150, estimates): dagger by hour 0.8, Vigor 10 by hour
 6.0, the tin set by hour 41, the Rage Slime lantern by hour 52.5.
@@ -1586,6 +1586,21 @@ the cheapest: 20 h for what is free). Now an entry of 1e-10 of the largest of it
 count for their scale (tests in solver-lp: four small programmes, and the kept one, solver/lp-tiny-coefficient-1.json).
 Not done: checkBound cannot mend an overrun of a zero-cost column that uses nothing (it would have to lower a
 price, not raise one); no column of a plan is like that.
+THE MASTER'S WRIT IN A PLAN (model.js `write:`, `slot:writ`, rules.writsPerDay / writsAtHand; plan.js walksOf
+`written`). The writ replaces the picked task of a queued row by a skilling task of the player's choice, once a
+day; a plan had counted it as nothing. Now, where the account owns it and the plan counts the queue: a writ comes
+by the day (every column makes a 24th of one by its hour; today's is at hand, not in a step of a chain), and each
+activity the account has the level for, at a place it has stood at (sim.seen; rule queue.writ as the plan reads
+it: unknown which places the game counts as discovered), has columns `write:<key>` (the writ's lever at its top)
+and `write:<key>~1` (at its bottom): the activity's own actions, ending tasks of the middle size of that lever's
+range, each task with the walk to the nearest such place (its route and the bank trips of that size, not
+shortened by the choice among rows), taking a row as any task does but NO option of its activity, and a writ. A
+written task is never Lucky and takes no other tool. Readings (ESTIMATES; frozen plans of all that is left, with
+the queue, panels by the highest price, an account that has stood everywhere): all 99 in Starfallen 47,191 to
+46,662 h (1,945 tasks written, one a day: whale and stinger fishing, Starfallen ore and bars); all 50 in Titanium
+354,479 to 342,609 h (14,276 written: lobster cooked and fished, 0.83 h saved a writ: the rows that offer them
+are rare and every other row is a task of something else). Not in it: the Bounty Seal or the Lucky Stamp on the
+same day's other tasks is as before; a written task on scraps; which row is given up (the plan counts amounts).
 A ROW A HAIR BELOW NOTHING IS SETTLED FOR GOOD (lp.js settle). FAULT found by the same stop the same day, in the
 route rebuild: a step's plan of 772 rows cost 0.5208 h and its prices proved 0.3459 (kept:
 solver/lp-banned-column-1.json). A table built afresh lets a row pass that stands within 5e-8 below nothing, and

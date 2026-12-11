@@ -455,7 +455,24 @@ function walksOf(game, sim, rates, fights, { order = true, nodes: asked = null, 
   }
   // the nearest of the rows next (nearestShare): the routes, not the trips to the bank, are shorter by its share
   const share = shareOf();
-  const out = { activity: {}, mobs: {}, order: share, nodes: set, quantity: sizes, size: {}, small: {}, smallMobs: {} };
+  const out = { activity: {}, mobs: {}, order: share, nodes: set, quantity: sizes, size: {}, small: {}, smallMobs: {}, written: {} };
+  // the Master's Writ, where it is owned: an activity the account has the level for can be written at any place
+  // of it the account has stood at (sim/queue.js writable; rule queue.writ as the plan reads it), sized by the
+  // writ's own quantity lever. `written`: { key: [{ lever, size, walk }] } with the lever at its top and at its
+  // bottom, each a task of the middle of that lever's sizes, at the place with the shortest way: the mean route
+  // there from where tasks leave the account (not shortened by the choice among rows: the row is given) and that
+  // size's trips to the bank
+  if (sim.queue.toolsOwned && sim.queue.toolsOwned().includes('writ')) {
+    const G = game.G;
+    for (const w of sim.queue.writable()) {
+      const a = sim.log.world.activities.get(w.activity);
+      if (!w.nodes.length || !rates.activity[w.activity]) continue;
+      out.written[w.activity] = [G.LEVER_MAX, a.kind === 'processing' ? G.PROCESSING_LEVER_MIN : G.LEVER_MIN].map(lever => {
+        const trips = tripsOf(w.activity, lever);
+        return { lever, size: middle(w.activity, lever), walk: Math.min(...w.nodes.map(n => mean(n) + trips * bankTrip(n))) / speed };
+      });
+    }
+  }
   for (const [key, a] of sim.log.world.activities) {
     if (!a.nodes || !a.nodes.length) continue;
     const lever = sizes && sizes.has(key) ? sizes.get(key) : undefined, trips = tripsOf(key, lever);
@@ -1152,6 +1169,7 @@ export function currentRates(game, data, sim, readings = PLAN, { walk = true, or
     rates.walkXp = pixelsPerSecond / G.VIGOR_XP_PER_PIXELS * (1 + bonus('vigor')); rates.walkXpPerHour = 0;
     rates.walkOrder = walks.order; rates.walkStep = walks.step;
     for (const [key, x] of Object.entries(walks.small)) activity[key] = { ...activity[key], small: x };
+    for (const [key, x] of Object.entries(walks.written)) activity[key] = { ...activity[key], written: x };
     for (const [id, x] of Object.entries(walks.smallMobs)) if (mobs[id]) mobs[id].small = x;
     if (walks.nodes) {
       rates.nodeLevers = walks.nodes; rates.quantityLevers = walks.quantity;
@@ -1281,7 +1299,7 @@ export function farHours(columns, x, rates) {
 export function tasksBySkill(columns, x) {
   const done = {};
   for (const c of columns) {
-    const n = x.get(c.id) || 0, m = c.task && n > 1e-9 && /^(?:(?:do|lucky|scrap|small):([^/]+)\/|(lucky)?kill:|small:mob:)/.exec(c.id);
+    const n = x.get(c.id) || 0, m = c.task && n > 1e-9 && /^(?:(?:do|lucky|scrap|small|write):([^/]+)\/|(lucky)?kill:|small:mob:)/.exec(c.id);
     if (m) { const skill = m[1] || 'slay'; done[skill] = (done[skill] || 0) + n * c.task.per; }
   }
   return done;
@@ -1433,8 +1451,10 @@ export function planInput(game, data, sim, { readings = PLAN, only = null, now =
   if (sim.queue.toolsOwned) {
     const slots = tools => tools.filter(t => t === 'stamp' || t === 'seal').length, daily = registered('queue.dailyTools').value;
     const writ = readings['queue.writ'] && readings['queue.writ'].lucky ? daily.optionRolls : 0;
+    // (the writ itself: one written task a day where it is owned, today's at hand unless `spent`; model.js `write:`)
     input.rules = { ...input.rules, slotsPerDay: slots(sim.queue.toolsOwned()), slotsAtHand: spent ? 0 : slots(sim.queue.toolsReady()),
-      optionRollsPerDay: input.rules.optionRollsPerDay - daily.optionRolls + (sim.queue.toolsOwned().includes('writ') ? writ : 0) };
+      optionRollsPerDay: input.rules.optionRollsPerDay - daily.optionRolls + (sim.queue.toolsOwned().includes('writ') ? writ : 0),
+      writsPerDay: sim.queue.toolsOwned().includes('writ') ? 1 : 0, writsAtHand: !spent && sim.queue.toolsReady().includes('writ') ? 1 : 0 };
   }
   if (spent) input.gifts = { ...input.gifts, rerollCredits: 0, luckySlots: 0 };
   // the Reducer and the Extender as the account wears them on the loadout it fights with (the floor has the best

@@ -1263,3 +1263,36 @@ test('XP an account already has is no roll for a thing won at a chance per XP: o
   // and the XP at hand still counts toward a level
   near(lowerBound(base({ activities: [copper], entries: [cape('mine', 1e5)], gifts: { xp: { mine: 60000 }, heldXp: { mine: 60000 }, rerollCredits: 0 } })).hours, 4000 * 2 / 3600);
 });
+
+test('the Master\'s Writ in a plan with the queue (rules.writsPerDay, writsAtHand; an activity\'s figures `written`: [{ size, walk }]): a written task needs a row but no option of its activity, is of the writ\'s own size, and takes a writ of the day', () => {
+  const perch = { skill: 'fish', id: 'perch', tier: 0, level: 1, xp: 10, kind: 'gathering', loot: null };
+  const way = { id: 'skills', offers: { 'mine/copper': 0.25, 'fish/perch': 1 } };
+  const q = (rules, written, entries = [cape('mine', 1e4)], queue = { rows: 4, ways: [way] }) => {
+    const x = base({ activities: [copper, perch], entries, xpLedger: { mine: { closed: true }, fish: { closed: true }, slay: { closed: true } }, ...(queue ? { queue } : {}) });
+    x.best.skilling.fish = plain; x.best.activity = { 'mine/copper': { ...plain, ...(written ? { written } : {}) } }; x.rules = { ...x.rules, ...rules };
+    return x;
+  };
+  // as the queue test has it: 10,000 Mine XP are 100 copper tasks, one row in four has copper: 396 tasks of 20 s
+  near(lowerBound(q({}, null)).hours, 396 * 20 / 3600);
+  // 10 writs at hand, a written task of 20 actions: 10 written tasks are 200 of the 1,000 actions, 80 copper tasks
+  // are left, which take 320 rows: 316 tasks in all, 226 of them perch. 10 x 40 s + 306 x 20 s
+  const hand = lowerBound(q({ writsAtHand: 10 }, [{ size: 20, walk: 0 }]));
+  near(hand.hours, (10 * 40 + 306 * 20) / 3600);
+  near(hand.x.get('write:mine/copper'), 200); // (the column's unit is an action)
+  const col = hand.model.columns.find(c => c.id === 'write:mine/copper');
+  assert.deepEqual([col.uses['slot:writ'], col.uses['queue:any'], col.uses['queue:mine/copper'], col.makes.row], [1 / 20, 1 / 20, undefined, 1 / 20]);
+  // its walk is its own: 30 s to each written task
+  near(lowerBound(q({ writsAtHand: 10 }, [{ size: 20, walk: 30 }])).hours, (10 * 70 + 306 * 20) / 3600);
+  // by the day: 240 writs a day are 10 an hour of the plan. W written tasks leave 100 - 2W copper tasks and
+  // 296 - 7W of perch: 7,920 - 140 W seconds, and W is 10 an hour of that: 1.584 h, 15.84 written tasks
+  const daily = lowerBound(q({ writsPerDay: 240 }, [{ size: 20, walk: 0 }]));
+  near(daily.hours, 1.584);
+  near(daily.x.get('write:mine/copper'), 15.84 * 20);
+  // two sizes to write at (the writ's lever up or down): where the tasks are wanted and not the actions, the small one
+  const relic = { id: 'relics/novice', need: { ways: [{ from: { of: 'task', kinds: ['skilling'], tier: 0 }, chance: 0.01 }] } };
+  const sizes = lowerBound(q({ writsAtHand: 10 }, [{ size: 20, walk: 0 }, { size: 5, walk: 0 }], [relic]));
+  assert.ok((sizes.x.get('write:mine/copper~1') || 0) > 49 && !(sizes.x.get('write:mine/copper') > 1e-9), [...sizes.x].filter(([id]) => id.startsWith('write')).join(' '));
+  // no writ of the day, or no queue in the plan (any task at any time there): nothing is written
+  assert.equal(lowerBound(q({}, [{ size: 20, walk: 0 }])).model.columns.find(c => c.id.startsWith('write:')), undefined);
+  assert.equal(lowerBound(q({ writsAtHand: 10 }, [{ size: 20, walk: 0 }], [cape('mine', 1e4)], null)).model.columns.find(c => c.id.startsWith('write:')), undefined);
+});
