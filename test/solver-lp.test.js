@@ -175,8 +175,29 @@ test('a solve can begin from a basis given (`warm`, the `basis` of a solve befor
   const coldEq = solveLP(eq);
   near(coldEq.value, 22);
   for (const basis of [[1, 0, 3], [0, 4, 1], [7, 1, 0], [1, 6, 0], [3, 4, 5]]) { const r = solveLP(eq, { warm: basis }); near(r.value, 22, 1e-6); near(r.bound, 22, 1e-6); assert.ok(r.basis.every(j => j < 2 + 2 * 3)); }
-  // a basis that is no basis (a column twice, the wrong length, a column that is not there): from nothing
-  for (const bad of [[0, 0], [0], [0, 99], [-1, 1]]) { const r = solveLP(diet, { warm: bad }); assert.equal(r.warmed, false); near(r.value, 13); }
+  // a column that is not there: from nothing
+  for (const bad of [[0, 99], [-1, 1], [0.5, 1]]) { const r = solveLP(diet, { warm: bad }); assert.equal(r.warmed, false); near(r.value, 13); }
+});
+
+test('a basis given that is no basis here is mended, not thrown away: of columns that hang on one another only those that do not are kept, and every row left without a column stands on its own unit column; so for a list too short or too long, and the solve goes on from there', () => {
+  // three needs: x + 2y >= 8, 3x + y >= 9 ((2, 3) at 2x + 3y = 13) and z >= 5 at 4 each: 33
+  // (columns 0 to 2, the surplus of row i is 3 + i, its unit column 6 + i)
+  const three = { cost: [2, 3, 4], rows: [row([1, 2, 0], '>=', 8), row([3, 1, 0], '>=', 9), row([0, 0, 1], '>=', 5)] };
+  near(solveLP(three).value, 33);
+  // a row came in since (too short), one went (too long), a column twice, the surplus and the unit column of one row
+  for (const basis of [[0, 1], [0], [0, 1, 2, 3], [0, 0, 1], [0, 3, 6], [3, 6, 4, 7, 5, 8]]) {
+    const r = solveLP(three, { warm: basis });
+    assert.equal(r.warmed, true, basis.join());
+    near(r.value, 33); near(r.bound, 33);
+    assert.ok(r.basis.length === 3 && new Set(r.basis).size === 3 && r.basis.every(j => j >= 0 && j < 3 + 2 * 3), r.basis.join());
+  }
+  // what the two share is where it begins: from the answer's own columns less one, the row left over on its unit column, a pivot or two
+  assert.ok(solveLP(three, { warm: [0, 1] }).pivots <= 2);
+  // two columns that are one another's multiple (the second is twice the first, at more than twice its cost)
+  const twice = { cost: [2, 5, 3], rows: [row([1, 2, 1], '>=', 8), row([3, 6, 1], '>=', 9)] };
+  const cold = solveLP(twice), r = solveLP(twice, { warm: [0, 1] });
+  assert.equal(r.warmed, true);
+  near(r.value, cold.value); near(r.bound, cold.bound);
 });
 
 test('random programmes changed a little: begun from the answer before, the solve gives the value of the solve from nothing', () => {

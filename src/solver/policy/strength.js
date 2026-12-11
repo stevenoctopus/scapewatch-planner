@@ -26,7 +26,8 @@ function leastDamage(game, data, sim, { wearing, most, within, splits, readings,
   const { G } = game, d = sim.d, skills = sim.account.skills;
   const levelOf = (skill, xp) => { let l = skills[skill].level; while (data.xpTable[l + 1] !== undefined && data.xpTable[l + 1] <= xp + 1e-6) l++; return l; };
   const worn = d.equipmentLoadouts;
-  // (the trials change levels and nothing else: the combat bonus of what the account owns is asked once for each skill)
+  // (the trials change levels and nothing else: the game's sums over what the account owns, its combat bonus and the
+  // tools and XP bonus behind the making time of its food, are asked once for each skill: sim/kept.js)
   return keeping(d, () => {
   try {
     if (wearing) { d.equipmentLoadouts = structuredClone(worn); for (const id of [].concat(wearing)) wear(d, G, () => 1, sim.loadout, id, readings); }
@@ -71,7 +72,7 @@ function leastDamage(game, data, sim, { wearing, most, within, splits, readings,
     }
     return best;
   } finally { d.equipmentLoadouts = worn; }
-  }, ['getCombatBonus']);
+  });
 }
 
 /**

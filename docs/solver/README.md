@@ -1450,6 +1450,17 @@ get their unit columns. planWarm(game) keeps the last answer of a plan of all th
 chain's rest begin from it (a plan of some entries alone does not). Readings at step 106 of a chain: the same
 plan again 0 pivots; three levels more in one skill 0 to 14 pivots, 0.2 to 0.6 s against 3.4 to 4.6 s, the same
 hours; a new account's plan after another plan and back: the same hours to the fourth decimal.
+A BASIS THAT DOES NOT FIT IS MENDED (lp.js `mend`, result `mended`; economy.js `warm.keys`). With 1,400 rows that
+come and go (a gate met, a balance let in), the names shared with the plan before were often no basis of the new
+programme: too many or too few of them, or the rows left without a column were guessed wrongly (the first rows
+with no slack in the basis got unit columns, not the rows that had come in), and the solve fell back to one from
+nothing: 3,000 pivots and 8 to 10 s for a new account's plan after one level step, and every round of a plan's
+own solve (the rows it lets in as they break) from nothing too. Now a row the programme before did not have
+stands on its unit column, and what is still no basis is mended in lp.js: surplus and unit columns each on their
+own row, of the programme's columns those that do not hang on one another (elimination, largest entry first),
+and the unit column of every row left over. Readings, a new account with a Copper Dagger: the first plan 14.7 s
+(was 33.5 s; 2,790 pivots, was 11,562), Fish 9 levels up 4.6 s (was 19.4 s), back 1.3 s (was 10.1 s), Slay 5
+levels up and back 0.5 and 0.6 s (was 1.0 and 9.9 s); the hours are the same to the hour in every case.
 TRIAL RUNS KEEP WHAT THEY WORKED OUT (play.js raid `dry`, fortress roleNow). A trial dungeon run used to mark
 the account as changed when it ended, so each of the 20 trial runs behind a dungeon's odds worked out every
 fight sheet again; now it does so only when the run itself moved something the sheets hang on (a potion charge
@@ -1462,8 +1473,9 @@ its XP bonus, its Lucky tool bonus, its combat bonus). keeping(d, fn) runs fn wi
 each skill and puts the game's functions back. It is used where nothing they hang on changes meanwhile: while
 currentRates reads every activity (an activity not reached is rated at its level, and the XP bonus reads the
 Luck and Alms levels for the perk tiers, so its answers are kept apart by those two levels), and in strengthFor
-for the combat bonus (its trials change levels only, which that bonus does not read). The numbers are the
-game's own. A step's plan at step 60 of a chain: 0.40 s to 0.16 s, the same hours.
+for all of them (its trials change levels only: since a fight is fed by the plan's choice, each trial also reads
+what the account's food takes to make, which asked the tools' sums 114 times in one search and took a sixth of
+the builder's time). The numbers are the game's own. A step's plan at step 60 of a chain: 0.40 s to 0.16 s, the same hours.
 THE REDUCER AND THE EXTENDER AS WORN (model.js rules.worn; plan.js planInput). FAULT fixed 2026-12-10: the floor's
 rules have the best Reducer of the game (a kill counts twice toward its task, 60%) on the tasks it counts and the
 best Extender (a kill does not count, 60%) on a Lucky task's kills, and every plan had taken those over: a new

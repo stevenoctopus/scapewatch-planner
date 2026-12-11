@@ -35,12 +35,14 @@ const EVERY = 200;     // pivots between two rebuilds of the table
  * or slack of row i, n + m + i the unit column of row i (the slack of a <= row, the stand-in of a >= or = row).
  * `warm`: such a basis to begin from (of a solve of this programme or of one like it, in this programme's own
  * numbering): where it is a basis here, the solve goes on from it (`warmed`), which is short when little has
- * changed. A corner that is not feasible here is mended first (see `twins` below). Where it is no basis here, or
- * the solve from it does not come through, the solve is from nothing as without it. The answer is proven the same
- * way either way.
+ * changed. A corner that is not feasible here is mended first (see `twins` below). So is a list that is no basis
+ * here (too short or too long for this programme's rows, a column twice, columns that hang on one another: see
+ * `mend` below; `mended` says so): what of it can stand does, and the rows left over stand on their unit columns.
+ * Where it names a column that is not there, or the solve from it does not come through, the solve is from
+ * nothing as without it. The answer is proven the same way either way.
  */
 export function solveLP(problem, { every = EVERY, warm = null } = {}) {
-  if (warm && warm.length === problem.rows.length && warm.length > 0) {
+  if (warm && warm.length > 0 && problem.rows.length > 0) {
     let from = null;
     try { from = attempt(problem, every, warm); } catch (e) { from = null; }
     if (from) return from;
@@ -240,16 +242,51 @@ function attempt(problem, every, warm) {
     throw new Error('lp: the simplex did not finish');
   };
 
-  // a basis to begin from (`warm`): the table built for it. It has to be a basis of this programme (m different
-  // columns, none singular). A column that stands below nothing in its corner gives its place to its twin
-  // (the row with its sign turned), so the corner begun from is feasible in the programme with the twins.
+  /**
+   * A basis out of the different columns `given` (any number of them): the surplus and unit columns among them
+   * each on their own row; then, of the programme's columns, each that does not hang on those kept before it
+   * (found by elimination over the rows still without a column, each column on the row where it is largest); and
+   * for every row then left without a column, its unit column. m columns that stand, whatever was given.
+   */
+  const mend = given => {
+    const taken = new Uint8Array(m), out = [], cols = [];
+    for (const j of given) {
+      if (j < n) { cols.push(j); continue; }
+      const i = j < n + m ? j - n : j - n - m;
+      if (!taken[i] && T0[i][j] !== 0) { taken[i] = 1; out.push(j); }
+    }
+    const open = [];
+    for (let i = 0; i < m; i++) if (!taken[i]) open.push(i);
+    const A = open.map(i => Float64Array.from(cols, j => T0[i][j])), used = new Uint8Array(open.length);
+    for (let k = 0; k < cols.length; k++) {
+      let p = -1, big = 1e-7;
+      for (let r = 0; r < open.length; r++) if (!used[r] && Math.abs(A[r][k]) > big) { big = Math.abs(A[r][k]); p = r; }
+      if (p < 0) continue; // it hangs on the columns kept
+      used[p] = 1; out.push(cols[k]);
+      const row = A[p], piv = row[k];
+      for (let r = 0; r < open.length; r++) {
+        if (used[r] || A[r][k] === 0) continue;
+        const Ar = A[r], f = Ar[k] / piv;
+        for (let q = k + 1; q < cols.length; q++) if (row[q] !== 0) Ar[q] -= f * row[q];
+      }
+    }
+    for (let r = 0; r < open.length; r++) if (!used[r]) out.push(n + m + open[r]);
+    return out;
+  };
+
+  // a basis to begin from (`warm`): the table built for it. Where what is given is no basis of this programme (not
+  // m columns, or columns that hang on one another), it is mended first. A column that stands below nothing in
+  // its corner gives its place to its twin (the row with its sign turned), so the corner begun from is feasible in
+  // the programme with the twins.
   const c1 = new Float64Array(W);
   for (let i = 0; i < m; i++) if (artificial[i]) c1[n + m + i] = 1;
+  let mended = false;
   if (warm) {
-    const seen = new Uint8Array(TWIN);
-    for (const j of warm) { if (!(Number.isInteger(j) && j >= 0 && j < TWIN) || seen[j]) return null; seen[j] = 1; }
-    basis.set(warm);
-    if (!table()) return null;
+    const seen = new Uint8Array(TWIN), given = [];
+    for (const j of warm) { if (!(Number.isInteger(j) && j >= 0 && j < TWIN)) return null; if (!seen[j]) { seen[j] = 1; given.push(j); } }
+    let stands = given.length === m;
+    if (stands) { basis.set(given); stands = table(); }
+    if (!stands) { basis.set(mend(given)); if (!table()) return null; mended = true; }
     let twins = 0;
     for (let k = 0; k < m; k++) {
       if (T[k][RHS] >= -feasTol) { if (T[k][RHS] < 0) T[k][RHS] = 0; continue; }
@@ -301,7 +338,7 @@ function attempt(problem, every, warm) {
   for (let j = 0; j < n; j++) value += problem.cost[j] * x[j];
   const slack = problem.rows.map(r => r.a.reduce((s, [j, v]) => s + v * x[j], 0) - r.b);
   const proof = checkBound(problem, y);
-  return { status: 'optimal', x: Array.from(x), value, y: proof.y, bound: proof.bound, slack, rebuilt, pivots, basis: Array.from(basis), warmed: !!warm };
+  return { status: 'optimal', x: Array.from(x), value, y: proof.y, bound: proof.bound, slack, rebuilt, pivots, basis: Array.from(basis), warmed: !!warm, mended };
 }
 
 /**

@@ -121,3 +121,16 @@ test('real game: what it takes for the Fortress runs to reach a wave, a sum of d
   assert.ok(at(need.level) >= 41);
   assert.ok(at(need.level - 1) < 41);
 });
+
+test('real game: a strength search changes levels and nothing else, so the game\'s sums over what the account owns (the tools of the skills that make its food) are asked once for each skill, not in every trial', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), d = sim.d;
+  sim.items.set('copper_dagger', 1); sim.equip(sim.loadout, 'copper_dagger');
+  const asked = {}, own = d._getToolDurationSources;
+  d._getToolDurationSources = function (skill, ...more) { asked[skill] = (asked[skill] || 0) + 1; return own.call(this, skill, ...more); };
+  try {
+    const need = strengthFor(g, data, sim, 'feeble_mushroom');
+    assert.ok(need && need.damage > 0, 'the search plays trials');
+    assert.ok(asked.fish >= 1 && asked.cook >= 1, 'the making time of the food is read in the search');
+    assert.deepEqual([asked.fish, asked.cook], [1, 1]);
+  } finally { delete d._getToolDurationSources; }
+});

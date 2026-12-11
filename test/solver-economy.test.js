@@ -243,6 +243,8 @@ test('a solve can begin from the answer of a solve before (`warm`, kept by the c
   const grown = solveEconomy(model(20, more), { warm });
   near(grown.hours, 9.5);
   near(grown.hours, solveEconomy(model(20, more)).hours);
+  // (the row that came in is the one that stands on its unit column, not a row the answer before left without a slack)
+  assert.deepEqual([grown.warmed, grown.pivots <= 2], [true, true]);
   // and back to fewer rows and columns
   near(solveEconomy(model(10), { warm }).hours, 15);
 });
