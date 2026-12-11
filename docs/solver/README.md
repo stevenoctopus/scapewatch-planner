@@ -522,6 +522,37 @@ its first dungeon it has a source of Delve XP of its own, and its plan no longer
 floor's figures (some 60 h of Ancient clears) until the day of its first clear. Held to a reach (the builder's
 measure), the tries of a dungeon the plan before could not enter change nothing.
 
+A TRY WITH NO FOOD IS A WAY OF ITS OWN (plan.js raidsOf `bare`, currentRates; model.js `try:<id>~bare`; Steven's
+word of 11 December: "Why would we use food just to fail a dungeon? We could spam dungeons without food for low
+xp or use food to pass a dungeon"). A try was played on the food that heals most and charged every bite of it:
+at all skills 20 with a Copper Dagger a Feeble try ate 107 crab (an hour of fishing and cooking) for 244 Delve XP
+in 399 s, and the plan of that account was 8.93 million hours, 2.2 million of them crab. The same dungeon with
+no food at all is a wipe after 137 s with 86 XP, more XP for each second of the run, and it uses nothing: a run that ends costs the host
+nothing (rules raid.wipe and raid.instance below). Now every dungeon
+the account enters is also played with no food and no potion, and where none of those runs clears, they are a
+try: beside the try on food where nothing clears (`ways`, a column each, the plan chooses), and beside the clears
+of a dungeon the account clears on food. That account's plan is 1.03 million hours; at all skills 30 (one Feeble
+clear in twenty on lobster) 655,000 h. That a wipe costs nothing is rule raid.wipe, MEASURED (Steven's ruling of
+11 December); a try as short as 28 s (the Dire dungeon at level 30) leans on it the most. The wipe it was read
+on, on Steven's account that day (the server's own messages;
+Feeble, the host and four clones, Slay 17, 42 HP, food on): the host went from 22 HP to 0 in wave 4 after 133 s,
+the party was back in its lobby at once, and the next message of the task under way, 11 s later, gave the host
+42 of 42 HP. Gold (10,579) and reroll credits (1,295) were as before, the task went on where it stood with no
+walk (4 actions more by 30 s after the wipe), the run paid 173 Delve XP, and 24 of the 45 Life Soups were gone:
+the clones eat the host's food (raid.clonesShareSupplies). A run starts at once and with no walk (raid.place,
+raid.waves; here the lobby and its four clones took some 20 s to set up by hand, once).
+A DUNGEON'S HP IS ITS OWN, AND A DEATH IN IT COSTS NO GOLD (rule raid.instance, Steven's word of 11 December: "A
+dungeon is separate HP. Once you finish a run, wipe or clear, your HP is reset back to where it was before you
+started the run", and "dungeon wipes cost no gold. It is a separate instance"). Until then a run owed, in food,
+the HP its host ended short of full by (`short`), and the simulator took a death's gold each time the host ran
+out of HP. Now nothing is owed for a run's end, in a tiered dungeon or the Chaos Dungeon (plan.js raidOptions,
+chaosOf's `owed`); the simulator sets the host's HP back to what it was before the run and takes no gold
+(play.js raid, readings.js raid.death `gold: false`); and the runs with no food that clear are a way of the
+dungeon like the ones on food (raidsOf). A run starts at full HP (Steven, the same day: "The run starts at full
+HP"): a plan's run always did, and the simulator's party now starts at its maximum where it started as the host
+stood. Not said by the rule: what becomes of spirit. The wipe read that day began at full HP, so it fits this
+rule and death.hp alike; a run entered below full HP would tell them apart (not read yet).
+
 FIGHT POTIONS HAVE A PRICE (plan.js drinkAlways, potionsOf; chain.js step { drink, raidsOnly? }; model.js
 `potions`). An account that drinks a combat potion (sim.drinks: one a queue, the style's and the defensive one)
 has it in effect without end in its dry fights and runs, and a plan that counts what things take prices every

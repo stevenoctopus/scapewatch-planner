@@ -326,6 +326,20 @@ test('the whetstones\' blueprint levels are the craft panel\'s own table', { ski
   assert.ok(Object.isFrozen(whetstones));
 });
 
+test('a wipe costs the host nothing but the food eaten (raid.wipe): measured on one Feeble wipe, Steven\'s ruling of 11 December; what a death before the run\'s end costs stays open', () => {
+  const wipe = registered('raid.wipe');
+  assert.equal(wipe.status, 'measured');
+  assert.match(wipe.rule, /full HP/);
+  assert.match(wipe.rule, /gold and reroll credits are as before/);
+  assert.match(wipe.source, /2026-12-11/);
+  assert.equal(registered('raid.death').status, 'unknown');
+  // a dungeon's HP is its own and its deaths cost no gold: Steven's word of the same day
+  const own = registered('raid.instance');
+  assert.equal(own.status, 'steven');
+  assert.match(own.rule, /what it was before the run/);
+  assert.match(own.rule, /costs no gold/);
+});
+
 test('Steven\'s rulings of 10 December: a wipe keeps the Delve XP of its damage; the Barter panel\'s price ranges and XP are the Atlas\'s, its odds stay an assumption; Plunder gold of tiers 1 to 9 stays open', () => {
   const wipe = registered('raid.wipeXp');
   assert.equal(wipe.status, 'steven');

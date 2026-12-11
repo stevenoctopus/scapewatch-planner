@@ -180,13 +180,20 @@ NOT explained. Suspects, none checked: seasonal events (ignored by ruling), boug
 Known to be wrong or rough (README has more under each section's "not built"):
 - By-the-way credit is a mean-field estimate on the side of too FEW hours (an entry is owned when its expected
   count reaches 1). Quests cost no time of their own (their visits are walked nowhere): too few hours.
-- Low accounts' plans are mostly FOOD FOR DUNGEON TRIES. All skills 20 with a Copper Dagger: plan 3.1M h, of
-  it 169,000 h of Feeble tries for Delve XP and 2.5M h of fishing and cooking crab for them. All skills 30:
-  runs 120,000 h, lobster 1.4M h. Such a plan swings by 100,000s of hours with one clear more or fewer in 20
-  dry runs, so a builder measure there is noise (the gems test at all 30 measures -37,560 h with quests on,
-  +2,510 h off; the builder's test file runs with quests off for that reason). Ideas, not built: tries with
-  little or no food, and the HP a skilling action gives back (1 an action, published) between runs. A run is
-  taken to start at full HP paid in food because the reading of `death.hp` is 1 HP after a death, an open rule.
+- DUNGEON FOOD, BUILT 11 DECEMBER (README "A TRY WITH NO FOOD IS A WAY OF ITS OWN", "A DUNGEON'S HP IS ITS
+  OWN"): a try and a clear with no food are ways of a dungeon, a run owes no food for the HP it ends short by,
+  a death in a dungeon costs no gold, a run starts at full HP (rules raid.instance, Steven's word; raid.wipe,
+  measured). All skills 20 with a Copper Dagger: plan 8.9M h before, 1.03M h after. A level 70 fighter with a
+  Platinum Dagger clears Feeble on no food in 196 s; its clear was priced at some 1,500 s with its shrimp.
+  The builder measures quoted in this note and the 25,744 h of the old route are from before it.
+- OPEN, NOT BUILT: KILLS BUY BACK ALL THEIR HP IN FOOD. A plan's kill outside a dungeon owes food for every HP
+  it costs (close to exact: up to a fifth over on the weakest mobs at level 20) and counts none of the 1 HP a
+  successful skilling action gives back (published). Food by share of a kill's cost: all skills 20, Feeble
+  Acid Slime 25%, Feeble Mushroom 66%; level 70 fighter, Feeble slimes 0%, Dire Gnoll 59%. The free HP is at
+  most the max HP a slay task is entered with: of a 58-kill task at all 20, 44% of the Acid Slimes' food, 3% of
+  the Mushrooms'. In the all-20 plan the food for kills is some 240,000 of 1.03M h. Wanted: a kill fed from
+  the HP at hand, bounded by max HP a slay task and by the skilling actions between, and Steven's ruling on
+  how low the tool may let HP fall before it eats.
 - A kill quest is done with the step AFTER the one whose plan first beats its mob (a chain learns what the
   account beats from its steps' plans). The builder allows for it (`build.js baseOf`).
 - A chain carries no gold or leftovers a step makes, only what its answer took from the bank.

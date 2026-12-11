@@ -240,14 +240,18 @@ test('a dungeon run: the host and four clones through the waves, the corrupted w
 test('a dry run of a dungeon tells what a run would be and leaves the account as it was: clock, XP, food, potions, log and luck', () => {
   const d = client();
   d.activePotions.melee.push({ potionId: 'skirmish_t0', attacksRemaining: 3 });
-  const sim = makeRaid({ d, blows: tens(80), uniform: seq(0.999, 0.999, 0.999, 0.2) });
+  // (a party that misses two attacks in three, so the mobs get theirs in: a blow of 12 puts a member of 20 HP under
+  // the eating threshold. A run starts at full HP wherever the host stands, raid.instance)
+  const slowBlows = n => Array.from({ length: n }, (_, i) => (i % 3 ? 0 : 10)), hard = () => Array(5000).fill(12);
+  const sim = makeRaid({ d, blows: slowBlows(6000), mobBlows: hard(), uniform: seq(0.999, 0.999, 0.999, 0.2) });
   sim.items.set('shrimp', 10);
   sim.vitals.hp = 10;
   const own = seq(0.5);
   const dry = sim.raid('feeble', { dry: { uniform: own } });
-  assert.deepEqual([dry.completed, dry.waves, dry.seconds, dry.bites], [true, 3, 43, 5]);
+  assert.deepEqual([dry.completed, dry.waves], [true, 3]);
+  assert.ok(dry.bites > 0);
   // what the run used up of what the account holds (food, ammo), for whoever prices a run
-  assert.deepEqual(dry.used, { shrimp: 5 });
+  assert.deepEqual(dry.used, { shrimp: dry.bites });
   // and the potion charges it spent, by queue: the three attacks the potion had left; with a potion that does not
   // run out, one for every attack of the party, and of a defensive one for every attack on it
   assert.deepEqual(dry.spent, { melee: 3 });
@@ -264,24 +268,26 @@ test('a dry run of a dungeon tells what a run would be and leaves the account as
   }
   // with a stock put at hand for the dry run alone: the run that stock allows, and the stock is gone afterwards
   sim.items.set('shrimp', 0);
-  assert.deepEqual(sim.raid('feeble', { dry: { uniform: seq(0.5), stock: { shrimp: 10 } } }).used, { shrimp: 5 });
+  { const u = sim.raid('feeble', { dry: { uniform: seq(0.5), stock: { shrimp: 10 } } }).used; assert.ok(u.shrimp > 0 && u.shrimp <= 10, JSON.stringify(u)); }
   assert.equal(sim.items.get('shrimp'), 0);
   // `only`: the stock is all the food of the run; the food the account holds stays out of it, and is there afterwards
   sim.items.set('shrimp', 10);
   {
-    const held = makeRaid({ blows: tens(2000), uniform: seq(0.999, 0.999, 0.999, 0.2) });
+    const held = makeRaid({ blows: slowBlows(6000), mobBlows: hard(), uniform: seq(0.999, 0.999, 0.999, 0.2) });
     held.items.set('shrimp', 10); held.vitals.hp = 10;
-    assert.deepEqual(held.raid('feeble', { dry: { uniform: seq(0.5), stock: { shrimp: 3 } }, until: 200 }).used, { shrimp: 5 });
-    assert.deepEqual(held.raid('feeble', { dry: { uniform: seq(0.5), stock: { shrimp: 3 }, only: true }, until: 200 }).used, { shrimp: 3 });
+    const both = held.raid('feeble', { dry: { uniform: seq(0.5), stock: { shrimp: 3 } }, until: 200 }).used;
+    assert.ok(both.shrimp > 3, JSON.stringify(both)); // (more than the stock alone: the held food is eaten too)
+    assert.deepEqual(held.raid('feeble', { dry: { uniform: seq(0.5), stock: { shrimp: 3 } , only: true }, until: 200 }).used, { shrimp: 3 });
     assert.equal(held.items.get('shrimp'), 10);
   }
   assert.deepEqual([sim.clock, sim.account.skills.delve.xp, sim.items.get('shrimp'), sim.eaten, sim.vitals.hp, sim.items.get('copper_ore') || 0, sim.items.get('raw_shrimp') || 0], [0, 0, 10, 0, 10, 0, 0]);
   assert.deepEqual(d.activePotions.melee, [{ potionId: 'skirmish_t0', attacksRemaining: 3 }]);
   assert.equal(sim.book.owned.has('raid_feeble/milestone/glyph'), false);
-  // the run played after it is the first run: its Glyph, its potion charges, its food, and the account's own luck for the common
+  // the run played after it is the first run: its potion charges, its food, and the account's own luck for the common
   const r = sim.raid('feeble');
-  assert.deepEqual([r.completed, r.seconds, r.bites, sim.clock, sim.items.get('shrimp')], [true, 43, 5, 43, 5]);
-  assert.deepEqual(r.entries, ['raid_feeble/milestone/glyph']);
+  assert.deepEqual([r.completed, sim.clock, sim.items.get('shrimp'), sim.eaten], [true, r.seconds, 10 - r.bites, r.bites]);
+  assert.ok(r.bites > 0 && r.seconds > 50); // (43 s is the run of a party that never misses)
+  assert.deepEqual(r.entries, []); // (over the Glyph's 50 s: the first test has the Glyph of a run in time)
   assert.deepEqual(d.activePotions.melee, []);
 });
 
@@ -356,18 +362,19 @@ test('clones share the host\'s ammo: every member\'s attack takes an arrow', () 
 test('clones share the host\'s potions and food: every member\'s attack takes a charge, every member\'s bite a food', () => {
   const d = client();
   d.activePotions.melee.push({ potionId: 'skirmish_t0', attacksRemaining: 3 });
-  const blows = tens(40), sim = makeRaid({ d, blows });
+  // (a party whose first attacks miss, so the mobs get theirs in: a blow of 6 puts a member of 20 HP under the eating threshold)
+  const blows = [...Array(30).fill(0), ...tens(80)], sim = makeRaid({ d, blows, mobBlows: Array(60).fill(12) });
   sim.items.set('shrimp', 10);
-  sim.vitals.hp = 10; // of 20: under the eating threshold from the start, and so are the clones, who start as the host is
+  sim.vitals.hp = 10; // of 20, where the host stands: the run starts at full HP all the same (raid.instance)
   const r = sim.raid('feeble');
   assert.equal(r.completed, true);
   assert.deepEqual(d.activePotions.melee, []);
   assert.deepEqual(blows.potion.slice(0, 4), [2, 2, 2, 0]); // the potion's three attacks, whoever made them
-  assert.deepEqual([r.bites, sim.eaten, sim.items.get('shrimp')], [5, 5, 5]); // a shrimp each as the run starts
-  assert.equal(sim.vitals.hp, 16);
+  assert.ok(r.bites > 1 && sim.eaten === r.bites && sim.items.get('shrimp') === 10 - r.bites, JSON.stringify([r.bites, sim.eaten, sim.items.get('shrimp')])); // every member's bite is one of the host's shrimp
+  assert.equal(sim.vitals.hp, 10); // (a dungeon's HP is its own: after the run the host's is what it was before it, raid.instance)
 });
 
-test('a wipe: no clear, no rolls, no common; the damage dealt keeps its Delve XP and the host pays a death\'s gold but no reroll credits', () => {
+test('a wipe: no clear, no rolls, no common; the damage dealt keeps its Delve XP and the host pays no gold and no reroll credits', () => {
   const sim = makeRaid({ blows: [4, 4, 4, 4, 4], mobBlows: Array(20).fill(40) });
   sim.items.set('gold', 1000);
   const r = sim.raid('feeble');
@@ -376,8 +383,8 @@ test('a wipe: no clear, no rolls, no common; the damage dealt keeps its Delve XP
   assert.equal(sim.account.skills.delve.xp, 2);
   assert.deepEqual(r.entries, []);
   assert.equal(sim.items.get('copper_ore'), undefined);
-  assert.equal(sim.vitals.hp, sim.d.getEffectiveMaxHP()); // HP as after any death (death.hp)
-  assert.deepEqual([sim.deaths, sim.credits, sim.items.get('gold')], [1, 25, 1000 - 10 * 15]); // a raid death never costs reroll credits
+  assert.equal(sim.vitals.hp, sim.d.getEffectiveMaxHP()); // the HP it had before the run (raid.instance; read on one wipe, raid.wipe)
+  assert.deepEqual([sim.deaths, sim.credits, sim.items.get('gold')], [1, 25, 1000]); // a raid death costs no reroll credits and no gold (raid.instance)
 });
 
 test('each clone fights on the loadout the host gives it: only the clone with the bow takes arrows', () => {
@@ -402,7 +409,7 @@ test('a resurrect worn serves each member once a run: a party that would be wipe
   assert.deepEqual([r.completed, r.wiped, r.seconds, r.risen], [false, true, 100, 5]);
 });
 
-test('a member out of HP comes back for the next wave; a host who died gets no common, pays a death\'s gold once and keeps the HP the run left', () => {
+test('a member out of HP comes back for the next wave; a host who died gets no common, pays no gold and has the HP it had before the run', () => {
   // every pick takes the first one standing: the mobs go for the host; weak blows in the first wave, deadly ones after it
   let sim = null;
   const blows = { shift: () => (sim.clock > 0 ? 50 : 1) };
@@ -412,11 +419,11 @@ test('a member out of HP comes back for the next wave; a host who died gets no c
   // wave 1: one slime falls at 6 s, the other kills the host at 10 s and falls at 15 s. Then 14 s, and the host is back.
   // corrupted wave and boss wave: 3 s each, every blow a kill.
   assert.deepEqual([r.completed, r.wiped, r.waves, r.seconds], [true, false, 3, 15 + 14 + 3 + 14 + 3]);
-  assert.equal(sim.vitals.hp, 1); // back with 1 HP (the plan's side of raid.death), not hit again
+  assert.equal(sim.vitals.hp, 20); // the HP it had before the run (raid.instance), not the 1 HP it came back with for the next wave (the plan's side of raid.death)
   assert.ok(r.damage >= 14 + 16, 'the host fought on after coming back: ' + r.damage);
   assert.ok(sim.account.skills.delve.xp >= 100, 'standing at the end: the clear\'s Delve XP');
   assert.equal(sim.items.get('copper_ore'), undefined);
-  assert.deepEqual([sim.deaths, sim.credits, sim.items.get('gold')], [1, 25, 1000 - 10 * sim.d.getTotalLevel()]); // the gold is taken after the run
+  assert.deepEqual([sim.deaths, sim.credits, sim.items.get('gold')], [1, 25, 1000]); // no gold for a death in a dungeon (raid.instance)
 });
 
 test('a boss\'s first swing is asked for as a sure crit', () => {
@@ -606,19 +613,19 @@ test('a Chaos Dungeon run: wave after wave as the rule makes them until the wave
 test('a member out of HP in the Chaos Dungeon is out for the rest of the run and earns no specials; a wipe ends the run with what it earned', () => {
   // every pick is the first standing: the first slime's blow of 100 takes the host out at 2 s
   const sim = makeChaos({ uniform: seq(0), blows: tens(60), mobBlows: [100], speed: 2 });
-  const r = sim.raid('chaos', { until: 2 });
+  const hpBefore = sim.vitals.hp, r = sim.raid('chaos', { until: 2 });
   // wave 1: four members: four slimes at 3 s, the fifth at 6 s. Then 14 s. Wave 2 the same, without the host.
   assert.deepEqual([r.seconds, r.waves, r.wiped, r.damage, r.died], [6 + 14 + 6, 2, false, 0, 1]);
   assert.deepEqual([...r.entries].sort(), ['raid_chaos/milestone/glyph', 'raid_chaos/milestone/tablet']); // no special: the host was down for every kill of wave 2
   assert.deepEqual(r.clears.map(c => c.kills), [0, 0]);
-  assert.equal(sim.vitals.hp, sim.d.getEffectiveMaxHP()); // back with full HP afterwards, as after any raid death
+  assert.equal(sim.vitals.hp, hpBefore); // the HP it had before the run (raid.instance)
   // what a run reset at a wave leaves the host short of full HP (`short`): nothing for a host that is down, who comes back full
   assert.deepEqual(r.clears.map(c => c.short), [0, 0]);
   {
     // a host hit for 3 and standing: short by 3 at every wave cleared from then on, as the run itself ends
     const hurt = makeChaos({ uniform: seq(0), blows: tens(60), mobBlows: [3], speed: 2 }), run = hurt.raid('chaos', { until: 2 });
     assert.equal(run.died, 0);
-    assert.deepEqual([run.clears.map(c => c.short), run.short, hurt.d.getEffectiveMaxHP() - hurt.vitals.hp], [[3, 3], 3, 3]);
+    assert.deepEqual([run.clears.map(c => c.short), run.short, hurt.d.getEffectiveMaxHP() - hurt.vitals.hp], [[3, 3], 3, 0]); // (after the run the host's own HP is what it was before it: raid.instance)
   }
   // a party that deals nothing is wiped in the first wave: the run is over, and counts as a finished run
   const lost = makeChaos({ uniform: seq(0), mobBlows: Array(40).fill(100), speed: 2 }).raid('chaos');

@@ -491,12 +491,21 @@ test('real game: a dungeon the account enters and never clears is a source of De
   assert.ok(odds.xp > 0);
   near(own.seconds, odds.seconds); near(own.delve, odds.xp);
   assert.ok(own.hp >= 0);
+  // tried with no food too, where it has a food to try on: a host down at the end of a run comes back full
+  // (death.hp), so a wipe with nothing eaten costs its time alone. A way of its own, and the plan chooses
+  const fed = raidFoods(g, sim).length > 0, bare = (own.ways || []).find(w => w.bare);
+  assert.equal(!!bare, fed);
+  if (bare) {
+    assert.deepEqual([own.ways.length, own.ways[1], bare.food, bare.hp, bare.potions], [2, bare, {}, 0, undefined]);
+    assert.ok(Object.keys(own.food).length > 0 && bare.delve > 0 && bare.seconds < own.seconds, JSON.stringify([own, bare]));
+  }
   // its plan: Delve XP is earned by tries, and a run of a dungeon it does not clear pays none
   const plan = planOf(g, data, sim, { inputs: true }), col = id => plan.model.columns.find(c => c.id === id);
   assert.equal(plan.rates.earned.delve, true);
   near(col('try:feeble').hours * 3600, own.seconds); near(col('try:feeble').makes['xp:delve'], own.delve);
   assert.deepEqual([col('run:feeble').makes['xp:delve'], col('run:ancient').makes['xp:delve']], [undefined, undefined]);
-  assert.ok(plan.x.get('try:feeble') > 0 && plan.entries.covered.includes('capes/delve/trimmed'));
+  if (bare) { near(col('try:feeble~bare').hours * 3600, bare.seconds); near(col('try:feeble~bare').makes['xp:delve'], bare.delve); assert.equal(col('try:feeble~bare').uses, undefined); }
+  assert.ok((plan.x.get('try:feeble') || 0) + (plan.x.get('try:feeble~bare') || 0) > 0 && plan.entries.covered.includes('capes/delve/trimmed'));
   assert.deepEqual(heldReach(plan).tries, ['feeble']);
   // held to the reach of the plan before it could enter (the builder's measure): the floor's figures keep their XP
   const held = planOf(g, data, sim, { inputs: true, reach: heldReach(before) });
@@ -556,22 +565,23 @@ test('real game: an account\'s own dungeon runs in its rates: a dungeon it enter
   // a new account enters no dungeon
   const fresh = currentRates(g, data, gameSim(g, data, { seed: 1 }));
   assert.deepEqual([fresh.raidOdds, fresh.raids], [{}, {}]);
-  // a level 70 fighter with a Platinum Dagger clears the Feeble Dungeon, on the food its levels make
-  // (shrimp: the perch it holds is not the plan's food and stays out of the dry runs): every time at the game's
-  // auto-eat setting; the cheapest clear, failed runs and all, eats later and may lose a run in twenty
+  // a level 70 fighter with a Platinum Dagger clears the Feeble Dungeon, and with no food at all: a dungeon's HP is
+  // its own (rule raid.instance), so nothing is owed for the HP a run costs, and the runs on nothing are the
+  // cheapest clear. The runs on the food its levels make (shrimp: the perch it holds is not the plan's food and
+  // stays out of the dry runs) are a way beside them, and the plan chooses
   const strong = levelled(g, data, 1, 70, 'platinum_dagger'), rates = currentRates(g, data, strong), odds = rates.raidOdds.feeble, own = rates.raids.feeble;
-  assert.ok(odds.cleared >= 0.9 && odds.ways.some(w => w.cleared === 1 && w.eat.threshold > odds.eat.threshold), JSON.stringify([odds.cleared, odds.eat]));
-  const tries = 1 / odds.cleared; // (a clear is that many runs: the failed ones count with their time and food)
+  assert.ok(odds.cleared >= 0.9 && odds.food === null && odds.ways[0] === odds.ways.find(w => w.food === null), JSON.stringify([odds.cleared, odds.food]));
+  const tries = 1 / odds.cleared; // (a clear is that many runs: the failed ones count with their time)
   near(own.seconds, odds.seconds * tries);
-  // the HP of a clear is what its food heals: the shrimp eaten (6 each)
-  assert.deepEqual([odds.food, Object.keys(odds.used)], ['shrimp', ['shrimp']]);
-  assert.ok(Math.abs(own.hp - odds.used.shrimp * 6 * tries) < 1e-9 && own.hp <= odds.bites * 6 * tries + 1e-9 && own.hp > 0, JSON.stringify([own.hp, odds.used, odds.bites]));
+  assert.deepEqual([own.hp, own.food, Object.keys(odds.used)], [0, {}, []]);
   const plan = planOf(g, data, strong), run = plan.model.columns.find(c => c.id === 'run:feeble');
   near(run.hours * 3600, own.seconds);
-  // and the run uses up the food it was played on, the bites and the HP the host ended short by
-  assert.ok(own.food[odds.food] >= odds.used[odds.food] * tries - 1e-9 && own.food[odds.food] > 0, JSON.stringify([own.food, odds.used, odds.food]));
-  near(run.uses['food:' + odds.food], own.food[odds.food]);
-  assert.equal(run.uses.hp, undefined);
+  assert.equal(run.uses, undefined);
+  // the way on food: a clear uses up the food its runs ate, six HP a shrimp, and nothing for the HP the host ended short by
+  const k = odds.ways.findIndex(w => w.food === 'shrimp'), fed = odds.ways[k];
+  assert.ok(k > 0 && fed.cleared > 0 && fed.short > 0 && fed.used.shrimp > 0 && fed.cost > odds.cost, JSON.stringify(odds.ways.map(w => [w.food, w.cleared, w.cost])));
+  near(own.ways[k].food.shrimp, fed.used.shrimp / fed.cleared);
+  near(plan.model.columns.find(c => c.id === 'run:feeble~' + k).uses['food:shrimp'], own.ways[k].food.shrimp);
   // Delve XP has a price: a clear pays what the dry runs pay (the host's damage by the dungeon's rate, and the
   // clear's XP), failed tries and all; a dungeon not cleared yet pays the most a clear can, all its mobs' HP dealt
   // by the host, as everything out of reach is counted at its best
@@ -607,12 +617,12 @@ test('real game: an account\'s own dungeon runs in its rates: a dungeon it enter
   near(none.model.columns.find(c => c.id === 'run:ancient').makes['xp:delve'], newcomer.raidHp('ancient') * g.G.RAID_DELVE_XP_TIER_MULT.ancient + g.G.RAID_DELVE_COMPLETION_XP.ancient);
   // the odds are kept while nothing they hang on changes: levels, gear, the kinds of food and ammo held
   assert.equal(currentRates(g, data, strong).raidOdds.feeble, odds);
-  // the Tablet alone: its 100 clears and the food they eat beyond the HP at hand
+  // the Tablet alone: its 100 clears, on no food (the way that eats nothing is the cheaper): their time and nothing cooked
   const t = planOf(g, data, strong, { only: [tablet] });
   near(t.x.get('run:feeble'), 100);
   const cooked = [...t.x].filter(([id]) => /^(do|lucky):cook\//.test(id)).reduce((sum, [, n]) => sum + n, 0);
-  assert.ok(cooked * 6 >= 100 * own.hp - rates.hp - 1e-6 && cooked > 0, cooked + ' cooked');
-  assert.ok(t.hours > 100 * own.seconds / 3600 + cooked * 2 / 3600, t.hours);
+  assert.ok(cooked < 1e-6, cooked + ' cooked');
+  near(t.hours, 100 * own.seconds / 3600);
   // the Glyph asks a clear under 150 s: one clear in the share of this account's clears that are that fast
   const fast = own.times.filter(s => s < 150).length / own.times.length;
   if (fast > 0) near(planOf(g, data, strong, { only: [glyph] }).x.get('run:feeble'), 1 / fast);
@@ -815,7 +825,7 @@ test('real game: the Chaos Dungeon\'s runs on each food worth carrying, the plan
   {
     const way = c.ways[1], ten = chaosFigures({ food: way.food, runs: way.runs, early: way.early }, { bands: [], chance: () => 0 })[0];
     assert.ok(ten.as === 10 && ten.short > 0, JSON.stringify([ten.as, ten.short]));
-    near(column('run:chaos~10#' + way.food).uses['item:' + way.food], ten.food[way.food] + ten.short / foods[1].heal * (1 - fightFood(g, sim).saver));
+    near(column('run:chaos~10#' + way.food).uses['item:' + way.food], ten.food[way.food]); // (nothing owed for the HP it is short by: raid.instance)
   }
   // most of its runs are on the foods it fishes itself (manta only as far as the by-catch of that fishing gives it):
   // a fraction of the hours of the runs held to manta (233 h)
@@ -1187,7 +1197,8 @@ test('real game: potions drunk as needed (`needed`): a tiered dungeon is played 
   assert.ok(without(rates.raids.savage.ways).some(w => w.seconds === plain.raids.savage.seconds) && drunk(rates.raids.savage.ways).length > 0, JSON.stringify(rates.raids.savage.ways));
   assert.ok(Math.min(...drunk(rates.raids.savage.ways).map(w => w.seconds)) < plain.raids.savage.seconds);
   // the Fell Dungeon: cleared with the Fortress Potion alone, and a clear uses what the mobs' attacks on the party spent of it
-  assert.ok(rates.raids.fell && !rates.raidTries.fell && rates.raids.fell.potions[potion] > 0 && without(rates.raids.fell.ways || []).length === 0, JSON.stringify(rates.raids.fell));
+  // (beside its clears, the tries with no food and no potion, which clear nothing and use nothing)
+  assert.ok(rates.raids.fell && (!rates.raidTries.fell || (rates.raidTries.fell.bare && !rates.raidTries.fell.potions)) && rates.raids.fell.potions[potion] > 0 && without(rates.raids.fell.ways || []).length === 0, JSON.stringify(rates.raids.fell));
   // none in the Chaos Dungeon: its runs are as without
   sim.book.owned.add(sim.chaosKey);
   assert.ok(chaosOf(g, data, sim).runs.every(r => !r.spent || !(r.spent.defensive > 0)), JSON.stringify(chaosOf(g, data, sim).runs.map(r => r.spent)));
@@ -1380,7 +1391,7 @@ test('real game: a dungeon is played on the food that makes a clear cheapest: of
   assert.deepEqual(options.map(o => o.food + ':' + o.eat.threshold), ['octopus:0.75', 'squid:0.75', 'lobster:0.75']);
   for (const o of options) {
     const f = food.foods.find(x => x.id === o.food);
-    near(o.fed[o.food], o.used[o.food] + o.short / f.heal * (1 - food.saver));
+    near(o.fed[o.food], o.used[o.food]); // (nothing owed for the HP the host ended short by: raid.instance)
     near(o.cost, (o.seconds + o.fed[o.food] * f.seconds) / o.cleared);
   }
   // then the cheapest food is played at the other settings the tool can set before a run (eating later uses the

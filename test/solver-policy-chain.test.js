@@ -59,7 +59,9 @@ test('real game: what an account once beat or cleared stays its own (`had`): a m
   const plan = planOf(g, data, sim, { inputs: true, had });
   assert.deepEqual(plan.rates.mobs[lost], had.mobs[lost]);
   assert.deepEqual(plan.rates.mobs[beaten[0]], full.rates.mobs[beaten[0]]); // (what it beats now: at today's figures)
-  assert.deepEqual([plan.rates.raids, plan.rates.raidTries, plan.rates.earned.delve], [had.raids, {}, true]); // (no tries beside the clears it had)
+  // (no tries on food beside the clears it had: the tries with no food alone, where it has a food to try on)
+  const bare = (full.rates.raidTries.feeble.ways || []).find(w => w.bare);
+  assert.deepEqual([plan.rates.raids, plan.rates.raidTries, plan.rates.earned.delve], [had.raids, bare ? { feeble: bare } : {}, true]);
   // its kills pay Slay XP and its clears Delve XP as the account's own do; a dungeon it never cleared pays none then
   const makes = (p, id) => p.model.columns.find(c => c.id === id).makes;
   assert.ok(makes(plan, 'kill:' + lost)['xp:slay'] > 0 && makes(plan, 'run:feeble')['xp:delve'] === 500 && !makes(plan, 'run:dire')['xp:delve'], JSON.stringify(makes(plan, 'run:dire')));
@@ -73,7 +75,7 @@ test('real game: what an account once beat or cleared stays its own (`had`): a m
   near(chainPlan(g, data, sim, [], { had }).hours, plan.hours);
   const delve = { skill: 'delve', level: 2 };
   const ids = p => p.model.columns.map(c => c.id).filter(id => /^(run|try):/.test(id));
-  assert.deepEqual([ids(stepPlan(g, data, sim, delve)), ids(stepPlan(g, data, sim, delve, { had }))], [['try:feeble'], ['run:feeble']]);
+  assert.deepEqual([ids(stepPlan(g, data, sim, delve)), ids(stepPlan(g, data, sim, delve, { had }))], [['try:feeble', ...(bare ? ['try:feeble~bare'] : [])], ['run:feeble', ...(bare ? ['try:feeble~bare'] : [])]]);
   assert.ok(stepCost(g, data, sim, delve, { had }).hours > 0);
   // and it carries on what each step's plan had: whoever chooses the steps is told (the third argument)
   const seen = [];

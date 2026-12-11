@@ -36,7 +36,7 @@ export const PLAN = {
   'raid.respawnCut': 'alms', // only the Alms tiers cut the gap between waves
   'raid.completionXp': 'alive', // the flat Delve XP of a clear is paid to a host still standing, with no XP bonus
   'raid.commons': 1,         // how many of its common a cleared run gives a host still standing
-  'raid.death': { revive: 1, gold: true }, // a member out of HP is back for the next wave with 1 HP ('full': all of it); each time the host runs out it pays a death's gold
+  'raid.death': { revive: 1, gold: false }, // a member out of HP is back for the next wave with 1 HP ('full': all of it); a death in a raid costs no gold (raid.instance; true: each time the host runs out it pays a death's gold)
   'chaos.specialPick': 'any', // a Chaos Dungeon band hit gives any special of the band's tier, owned or not
   'chaos.death': 'out', // in the Chaos Dungeon a member out of HP is out for the rest of the run ('back': back for the next wave, as in a tiered dungeon)
   'fortress.walk': { stretch: 1.03 }, // Fortress paths are 3% longer than the straight lines between its spots

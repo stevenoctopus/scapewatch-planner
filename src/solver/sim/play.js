@@ -897,7 +897,9 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
       const swapped = readings['gear.swap'] && (changed.has(loadout) || fought !== loadout);
       changed.delete(loadout); fought = loadout;
       const potionsOn = !!d.activePotions && !(d.combatPotionUse && d.combatPotionUse.raid === false);
-      const party = Array.from({ length: partySize }, () => ({ hp: sim.vitals.hp, spirit: sim.vitals.spirit, biteReady: sim.vitals.biteReady, vengeReady: sim.vitals.vengeReady }));
+      // (a dungeon's HP is its own, raid.instance: a run starts at full HP wherever the host stands, and when it ends the host's HP is what it was)
+      const hpBefore = sim.vitals.hp;
+      const party = Array.from({ length: partySize }, () => ({ hp: d.getEffectiveMaxHP(), spirit: sim.vitals.spirit, biteReady: sim.vitals.biteReady, vengeReady: sim.vitals.vengeReady }));
       const gap = waveGap(G, almsRespawnCut(d, G), clones);
       // the waves: a tiered dungeon's are listed; the Chaos Dungeon's are made as rule chaos.waves is read, one after
       // another until the party is wiped or the wave the host resets the run at (`until`) is cleared
@@ -1003,11 +1005,13 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
         // a host who ran out of HP during the run gets none of the common (the plan's side of raid.commons)
         if (commons.length && !host.died) keep(commons[Math.min(commons.length - 1, Math.floor(uniform() * commons.length))].itemId, readings['raid.commons']);
       }
-      // each time the host ran out of HP: a death's gold where raid.death is read so; a host down at the end is
-      // back with full HP and spirit (death.hp). The account stays where it was.
+      // each time the host ran out of HP: a death's gold where raid.death is read so (it is not: raid.instance).
+      // When the run ends, wiped or cleared, the host's HP is what it was before the run (raid.instance, Steven's
+      // word; one wipe read at full HP before and after, raid.wipe); a host down at the end is back with full
+      // spirit (death.hp). The account stays where it was.
       for (let i = 0; i < (host.died || 0); i++) raidDeath(death.gold);
-      if (host.dead) { sim.vitals.hp = d.getEffectiveMaxHP(); sim.vitals.spirit = d.getEffectiveMaxSpirit(); }
-      else if (host.dead) sim.vitals.hp = 1;
+      if (host.dead) sim.vitals.spirit = d.getEffectiveMaxSpirit();
+      sim.vitals.hp = hpBefore;
       questEvent({ type: 'raid', raidId: raid.id, completed: out.completed, waves: out.waves });
       return out;
     },

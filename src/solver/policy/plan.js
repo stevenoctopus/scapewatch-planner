@@ -767,11 +767,17 @@ export function raidsOf(game, data, sim, { runs = 20 } = {}) {
     // (the one that heals most where none clears) at the other settings the tool can set; where nothing clears,
     // the best food's runs at the game's setting
     const cheaper = (best, o) => (o.cleared > 0 && o.cost < best.cost - 1e-12 ? o : best);
-    const tried = raidOptions(game, data, sim, r.id, { runs, foods, eats: eats.slice(0, 1) }), first = tried.reduce(cheaper);
+    // (with no food at all too, where there is a food to try on: runs that clear so are a way like the others)
+    const none = () => raidOptions(game, data, sim, r.id, { runs, foods: [], eats: eats.slice(0, 1) });
+    const nones = foods.length ? none() : [];
+    const tried = [...raidOptions(game, data, sim, r.id, { runs, foods, eats: eats.slice(0, 1) }), ...nones.filter(o => o.cleared > 0)], first = tried.reduce(cheaper);
     if (first.food) tried.push(...raidOptions(game, data, sim, r.id, { runs, foods: foods.filter(f => f.id === first.food), eats: eats.slice(1) }));
     const pick = tried.reduce(cheaper, first);
     // (`ways`: every way tried that clears, the one picked first: the plan chooses among them)
-    odds[r.id] = pick.cleared > 0 ? { ...pick, ways: [pick, ...tried.filter(o => o !== pick && o.cleared > 0)] } : pick;
+    // (`bare`: the runs with no food at all and no potion, where there is a food to try on and none of them clears:
+    // a try that uses nothing. A run that ends costs the host nothing, rules raid.wipe and raid.instance)
+    const bare = foods.length ? (sim.drinksNeeded ? withoutRaidPotions(sim, none)[0] : nones[0]) : null;
+    odds[r.id] = { ...(pick.cleared > 0 ? { ...pick, ways: [pick, ...tried.filter(o => o !== pick && o.cleared > 0)] } : pick), ...(bare && bare.cleared === 0 && bare.xp > 0 ? { bare } : {}) };
   }
   return odds;
   });
@@ -824,7 +830,8 @@ export function raidOptions(game, data, sim, raidId, { runs = 20, foods = raidFo
         const dry = sim.drinksNeeded ? withoutRaidPotions(sim, () => play(food)) : null;
         for (const o of dry && dry.cleared > 0 ? [dry, play(food)] : [play(food)]) {
           const fed = Object.fromEntries(Object.entries(o.used).filter(([item]) => sim.d.itemsData[item].healHP > 0));
-          if (food && o.short > 0) fed[food.id] = (fed[food.id] || 0) + o.short / food.heal * (1 - saver);
+          // (nothing is owed for the HP the host ends short by: a dungeon's HP is its own, and when a run ends the
+          // host's HP is what it was before it, rule raid.instance)
           const making = food ? (fed[food.id] || 0) * food.seconds : 0;
           out.push({ ...o, food: food ? food.id : null, eat, fed, cost: o.cleared > 0 ? (o.seconds + making) / o.cleared : Infinity });
         }
@@ -1247,7 +1254,12 @@ export function currentRates(game, data, sim, readings = PLAN, { walk = true, or
     // (`ways`, where it is cleared more ways than one: each way's time, food, Delve XP and potions a clear)
     const clearOf = w => ({ seconds: w.seconds / w.cleared, food: Object.fromEntries(Object.entries(w.fed).map(([item, n]) => [item, n / w.cleared])), eat: w.eat, delve: w.xp / w.cleared, ...drunk(w.spent || {}, w.cleared) });
     if (o.cleared > 0) raids[id] = { seconds: o.seconds / o.cleared, hp: eaten / o.cleared, food: ate(o.cleared), eat: o.eat, times: o.times, delve: o.xp / o.cleared, ...drunk(o.spent || {}, o.cleared), ...((o.ways || []).length > 1 ? { ways: o.ways.map(clearOf) } : {}) };
-    else if (o.xp > 0) raidTries[id] = { seconds: o.seconds, hp: eaten, food: ate(1), eat: o.eat, delve: o.xp, ...drunk(o.spent || {}) };
+    // (a try with no food, raidsOf's `bare`: its time and Delve XP, and nothing used; beside
+    // the try on food as a way of its own, `ways`, and beside the clears of a dungeon cleared on food)
+    const bare = o.bare ? { seconds: o.bare.seconds, hp: 0, food: {}, eat: o.bare.eat, delve: o.bare.xp, bare: true } : null;
+    const tryOn = o.cleared > 0 || !(o.xp > 0) ? null : { seconds: o.seconds, hp: eaten, food: ate(1), eat: o.eat, delve: o.xp, ...drunk(o.spent || {}) };
+    if (tryOn) raidTries[id] = bare ? { ...tryOn, ways: [tryOn, bare] } : tryOn;
+    else if (bare) raidTries[id] = bare;
   }
   // Delve XP of a dungeon the account does not clear yet: the most a clear can pay, every mob's HP dealt by the host
   // at the dungeon's rate and the account's XP bonus, and the clear's XP (what is out of reach is counted at its best)
@@ -1512,7 +1524,7 @@ export function planInput(game, data, sim, { readings = PLAN, only = null, now =
   // the edge falls out by chance after a step that has nothing to do with its fights, and a plan with no dungeon
   // of its own is back at the floor's figures, hundreds of thousands of hours shorter for nothing). An account only
   // grows along a chain and keeps what it wore, so what it could do it still can.
-  if (had) { const raids = { ...had.raids, ...rates.raids }; rates = { ...rates, mobs: { ...had.mobs, ...rates.mobs }, raids, raidTries: Object.fromEntries(Object.entries(rates.raidTries).filter(([id]) => !raids[id])) }; }
+  if (had) { const raids = { ...had.raids, ...rates.raids }; rates = { ...rates, mobs: { ...had.mobs, ...rates.mobs }, raids, raidTries: Object.fromEntries(Object.entries(rates.raidTries).map(([id, t]) => [id, !raids[id] ? t : t.bare ? t : (t.ways || []).find(w => w.bare)]).filter(([, t]) => t)) }; }
   if (reach) { const held = (all, ids) => Object.fromEntries(Object.entries(all).map(([id, own]) => [id, ids.includes(id) ? own : { ...own, both: true }])); rates = { ...rates, mobs: held(rates.mobs, reach.mobs), raids: held(rates.raids, reach.raids) }; }
   // XP is earned on what the account does itself: where it beats a mob, or clears a dungeon, of its own (one held
   // out by `reach` does not count), what it does not beat or clear pays its rolls and runs and no XP or damage.
@@ -1619,10 +1631,8 @@ export function planInput(game, data, sim, { readings = PLAN, only = null, now =
     const curve = registered('chaos.specialCurve').value, timedWave = w => ofChaos(w) && !!w.feat && w.feat.wave !== undefined && w.feat.underMs !== undefined;
     const glyphs = sim.log.entries.flatMap(e => (e.need.ways || []).filter(timedWave).map(w => ({ wave: w.feat.wave, underMs: w.feat.underMs })));
     // (a kind for each food the runs were played on, chaosOf's `ways`: the first way's by its wave alone, the others' with `#food`)
-    // A run owes what brings the host back to full HP before the next (`short`): eaten of the way's food, less the
-    // Food Saver's free bites, as a tiered dungeon's clear owes it (raidOptions' `fed`).
-    const heals = new Map(raidFoods(game, sim).map(f => [f.id, f.heal])), saver = foodSaver(sim.d, game.G, registered('food.saver').value.perSweet);
-    const owed = (o, food) => (food && o.short > 0 ? { food: { ...o.food, [food]: (o.food[food] || 0) + o.short / heals.get(food) * (1 - saver) }, hp: o.hp + o.short } : o.short > 0 ? { hp: o.hp + o.short } : {});
+    // (a run owes nothing for the HP the host ends short by: a dungeon's HP is its own, rule raid.instance)
+    const owed = () => ({});
     cd.own = c.ways.flatMap((w, i) => chaosFigures({ food: w.food, runs: w.runs, early: w.early }, { bands: Object.keys(curve.start), chance: chaosBandChance, reach: cd.reach, timed: glyphs })
       .map(o => ({ ...o, ...owed(o, w.food), as: i ? o.as + '#' + w.food : o.as, ...potionsOf(game, sim, o.spent) })));
     rates.chaos = c; rates.chaosSole = cd.sole;

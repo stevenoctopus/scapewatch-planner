@@ -365,6 +365,12 @@ test('a dungeon the account enters and does not clear (`best.raidTries`): a try 
   // a try that eats nothing uses nothing; `both`: it is no source that holds the plan (the caller says what is earned)
   x.best.raidTries.feeble = { seconds: 180, hp: 0, delve: 120 };
   assert.equal(boundModel(x).columns.find(c => c.id === 'try:feeble').uses, undefined);
+  // tried more ways than one (`ways`, the first its own figures: on its food, and with no food at all): a column
+  // each, `try:<id>` and `try:<id>~bare`, and the plan chooses
+  x.best.raidTries.feeble = { seconds: 180, hp: 40, delve: 120, ways: [{ seconds: 180, hp: 40, delve: 120 }, { seconds: 60, hp: 0, delve: 30, bare: true }] };
+  const two = boundModel(x), bare = two.columns.find(c => c.id === 'try:feeble~bare');
+  near(bare.hours, 60 / 3600);
+  assert.deepEqual([bare.makes['xp:delve'], bare.makes['run:feeble'], bare.uses, two.columns.find(c => c.id === 'try:feeble').uses[hp]], [30, undefined, undefined, 40]);
   // and none without the option
   delete x.best.raidTries;
   assert.equal(boundModel(x).columns.some(c => c.id.startsWith('try:')), false);

@@ -516,11 +516,15 @@ export function boundModel(input) {
   // (a plan: a dungeon the account enters and does not clear, best.raidTries { raidId: { seconds, hp, delve } }: a
   // try is a run to the wipe at its mean time, with the Delve XP of the damage dealt on the way and the HP eaten;
   // it is no run of the dungeon and rolls nothing)
-  for (const [id, own] of Object.entries(best.raidTries || {})) {
-    const hours = own.seconds / HOUR, makes = { [slot]: slotsPerHour * hours };
-    if (own.delve > 0) xpMakes('delve', 1, own.delve, makes);
-    const uses = { ...(own.food ? eaten(own) : own.hp > 0 && hp ? { [hp]: own.hp } : {}), ...drunk(own) };
-    columns.push({ id: 'try:' + id, hours, makes, ...(Object.keys(uses).length ? { uses } : {}) });
+  // (tried more ways than one, `ways`, the first its own figures: on its food and with no food at all, which uses
+  // nothing; a column each, `try:<id>` and `try:<id>~bare`, and the plan chooses)
+  for (const [id, tried] of Object.entries(best.raidTries || {})) {
+    for (const [i, own] of (tried.ways && tried.ways.length > 1 ? tried.ways : [tried]).entries()) {
+      const hours = own.seconds / HOUR, makes = { [slot]: slotsPerHour * hours };
+      if (own.delve > 0) xpMakes('delve', 1, own.delve, makes);
+      const uses = { ...(own.food && Object.keys(own.food).length ? eaten(own) : own.hp > 0 && hp ? { [hp]: own.hp } : {}), ...drunk(own) };
+      columns.push({ id: 'try:' + id + (own.bare ? '~bare' : i > 0 ? '~' + i : ''), hours, makes, ...(Object.keys(uses).length ? { uses } : {}) });
+    }
   }
   // ---- endless raids: a run that sees `waves` waves lasts at least until the last of them arrives ----
   const topChance = new Map(); // a resource counted in expected hits of a curve → the most one roll of it can be
