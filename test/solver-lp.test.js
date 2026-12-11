@@ -226,11 +226,13 @@ test('random programmes changed a little: begun from the answer before, the solv
 // A programme of a real plan (numbers only: 708 rows, 1,848 columns), kept with the project's data and not in this
 // repository: the solve from nothing lost its accuracy on it. The test skips where the file is missing.
 const LOST = join(process.env.SW_SOLVER_DATA || '/mnt/project-files/data/solver', 'lp-lost-accuracy-1.json');
-test('real plan: a solve that loses its accuracy is taken up again from the corner it reached, mended (`again` says how often), and comes through with its proof', { skip: existsSync(LOST) ? false : 'no ' + LOST }, () => {
+test('real plan: a programme whose solve lost its accuracy (a row a hair below nothing, lower with every pivot) comes through with its proof, and is no longer taken up again: such a row is settled for good where it is first seen', { skip: existsSync(LOST) ? false : 'no ' + LOST }, () => {
   const problem = JSON.parse(readFileSync(LOST, 'utf8'));
   const r = solveLP(problem);
   assert.equal(r.status, 'optimal');
-  assert.ok(r.again >= 1, 'again ' + r.again);
+  // (`again`: how often a solve that lost its accuracy was taken up again from the corner it reached. This one
+  // needed it once before rows were settled (lp.js settle); the way back stays for what may still lose it)
+  assert.equal(r.again, 0);
   // the answer is allowed (every row kept) and proven: no feasible x costs less than `bound`
   assert.ok(r.slack.every((s, i) => { const { op, b } = problem.rows[i], tol = 1e-6 * (1 + Math.abs(b)); return op === '>=' ? s >= -tol : op === '<=' ? s <= tol : Math.abs(s) <= tol; }));
   near(r.bound, r.value, 1e-6);
@@ -304,4 +306,15 @@ test('real plan: a way that trades next to nothing of a thing (a coefficient of 
   const kept = JSON.parse(readFileSync(TINY, 'utf8')), r = solveLP({ cost: kept.cost, rows: kept.rows });
   assert.equal(r.status, 'optimal');
   near(r.bound, r.value, 1e-8); // (the bound was 94.4% of the value: a price of -0.0028 h on the tin ore row was "zero" in the scaled table)
+});
+
+// (a step's programme of a real plan, 772 rows by 1,515 columns, kept with the project's data)
+const BANNED = join(process.env.SW_SOLVER_DATA || '/mnt/project-files/data/solver', 'lp-banned-column-1.json');
+test('real plan: a corner with a row a hair below nothing (let pass as zero) does not keep a column out that the answer needs: the answer is the cheapest and proven', { skip: existsSync(BANNED) ? false : 'no ' + BANNED }, () => {
+  const kept = JSON.parse(readFileSync(BANNED, 'utf8')), r = solveLP({ cost: kept.cost, rows: kept.rows });
+  assert.equal(r.status, 'optimal');
+  // (the answer cost 0.5208 h and its prices proved 0.3459: the surplus of the Starfallen ore row was worth
+  // entering, but entered on a row that stood at -8e-9, counted as zero, it came out at -5.3e-8, beyond what a
+  // rebuilt table lets pass, and was left out for the rest of the solve)
+  near(r.bound, r.value, 1e-7);
 });

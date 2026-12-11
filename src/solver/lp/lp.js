@@ -157,13 +157,30 @@ function attempt(problem, every, warm) {
     for (let k = 0; k < m; k++) { const c = basis[k]; for (let i = 0; i < m; i++) T[i][c] = i === k ? 1 : 0; }
     return true;
   };
+  /**
+   * Row k of a table just built stands a hair below nothing (within feasTol): it is set to nothing, and the
+   * right-hand sides the table is built from are moved by as much (the basis's column of the row, times what was
+   * missing), so the next table built has it at nothing too. Set to nothing in the working table alone it came
+   * back with every rebuild, and a column entered on such a row came out below what a rebuild lets pass: the
+   * solve went back, and at last left that column out, though the answer needed it. The push is of the size of
+   * the one every right-hand side has from the start, and like it moves x by as little and the proof not at all.
+   */
+  const settle = k => {
+    const short = -T[k][RHS], c = basis[k];
+    T[k][RHS] = 0;
+    for (let i = 0; i < m; i++) {
+      const v = T0[i][c];
+      if (v === 0) continue;
+      T0[i][RHS] += short * v;
+      const list = rows0[i], last = list.length ? list[list.length - 1] : null;
+      if (last && last[0] === RHS) last[1] = T0[i][RHS]; else list.push([RHS, T0[i][RHS]]);
+    }
+  };
   /** The table built again, and whether it stands: false when the basis is singular or its solution is not feasible. */
   const rebuild = () => {
     if (!table()) return false;
-    for (let k = 0; k < m; k++) {
-      if (!(T[k][RHS] >= -feasTol)) return false;
-      if (T[k][RHS] < 0) T[k][RHS] = 0;
-    }
+    for (let k = 0; k < m; k++) if (!(T[k][RHS] >= -feasTol)) return false;
+    for (let k = 0; k < m; k++) if (T[k][RHS] < 0) settle(k);
     return true;
   };
 
@@ -321,7 +338,7 @@ function attempt(problem, every, warm) {
     if (!stands) { basis.set(mend(given)); if (!table()) return null; mended = true; }
     let twins = 0;
     for (let k = 0; k < m; k++) {
-      if (T[k][RHS] >= -feasTol) { if (T[k][RHS] < 0) T[k][RHS] = 0; continue; }
+      if (T[k][RHS] >= -feasTol) { if (T[k][RHS] < 0) settle(k); continue; }
       const row = T[k], c = basis[k], twin = TWIN + k;
       twinOf[k] = c;
       for (let j = 0; j < W; j++) if (row[j] !== 0) row[j] = -row[j];

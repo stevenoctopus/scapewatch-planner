@@ -1586,6 +1586,18 @@ the cheapest: 20 h for what is free). Now an entry of 1e-10 of the largest of it
 count for their scale (tests in solver-lp: four small programmes, and the kept one, solver/lp-tiny-coefficient-1.json).
 Not done: checkBound cannot mend an overrun of a zero-cost column that uses nothing (it would have to lower a
 price, not raise one); no column of a plan is like that.
+A ROW A HAIR BELOW NOTHING IS SETTLED FOR GOOD (lp.js settle). FAULT found by the same stop the same day, in the
+route rebuild: a step's plan of 772 rows cost 0.5208 h and its prices proved 0.3459 (kept:
+solver/lp-banned-column-1.json). A table built afresh lets a row pass that stands within 5e-8 below nothing, and
+set it to nothing in the working table only, so it came back with every rebuild. The surplus of the Starfallen
+ore row was worth entering, entered on such a row (-8e-9) with a pivot of 0.15, and so stood at -5.3e-8: beyond
+what a rebuild lets pass. The solve went back, rebuilt more often, and at last left the column out for the rest
+of the solve: "optimal" without a column the answer needed. Now what is missing on such a row is put on the
+right-hand sides the tables are built from (the basis's column of the row times what was missing: the same kind
+of push every right-hand side has from the start), so the row stays at nothing. This is also the root of "the
+simplex lost its accuracy" of 0817311: that kept programme now solves without being taken up again (`again` 0;
+the way back stays). An unproven answer now carries its programme on the error (`programme`; lp.js faulted hands
+it on), for whoever catches it to write down.
 A SOLVE THAT LOSES ITS ACCURACY IS TAKEN UP AGAIN (lp.js solveLP, result `again`; orElse, faulted; economy.js). FAULT
 found 2026-12-11 on the step plan of the Chaos body: one of its programmes (708 rows, 1,848 columns, kept with the
 project's data as solver/lp-lost-accuracy-1.json) came to a corner where a row stood a little below nothing,
