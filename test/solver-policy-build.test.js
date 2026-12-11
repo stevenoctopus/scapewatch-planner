@@ -19,6 +19,10 @@ planDefaults.queue = false;
 // solves for every plan of all that is left, which made this file three times as long. They are tested in
 // solver-policy-plan.
 planDefaults.trades = 'sell';
+// And without the quests a chain does by the way (chain.js): the accounts and steps of these tests were chosen for
+// what the builder does with them as they are, and a quest's XP moves their levels. The quests of a chain are tested
+// in solver-policy-chain, what the builder measures against with them in the last test here.
+planDefaults.quests = false;
 
 const skip = logMissing() || false;
 const near = (a, b, eps = 1e-6) => assert.ok(Math.abs(a - b) <= eps * Math.max(1, Math.abs(b)), a + ' is not ' + b);
@@ -693,4 +697,28 @@ test('real game: a style the account has no loadout of is not reached (`styles`)
   assert.ok(set.step.craft.every(id => sim.log.world.recipes[id].skill === 'craft') && !set.step.craft.includes('leather_bow'));
   assert.ok(sets.steps.slice(1, -1).every(s => ['forage', 'craft'].includes(s.step.skill) && s.gate === set.step), JSON.stringify(sets.steps.map(s => s.step)));
   assert.equal(JSON.stringify([skills, [...sim.book.owned], sim.d.equipmentLoadouts]), before);
+});
+
+test('real game: with the quests of a chain, a candidate is measured against the account with the quests it can do at once: a quest whose mob the plan beats is done before any step, and is no gain of the step', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 });
+  for (const k of Object.keys(sim.account.skills)) sim.account.addXp(k, data.xpTable[20] - sim.account.skills[k].xp);
+  sim.items.set('copper_dagger', 1); sim.equip(sim.loadout, 'copper_dagger');
+  Object.assign(sim.vitals, { hp: sim.d.getEffectiveMaxHP(), spirit: sim.d.getEffectiveMaxSpirit() }); sim.touch();
+  planDefaults.quests = true;
+  try {
+    const built = chainBuild(g, data, sim, { only: [lantern], skills: [], most: 1 });
+    assert.deepEqual(built.steps.map(s => s.step), [lantern]);
+    // as the builder sees the account: behind the quests it can do as it stands (chainPlan's `begun`)
+    let none, taken, plan;
+    chainPlan(g, data, sim, i => {
+      if (i > 0) return null;
+      plan = planOf(g, data, sim, { inputs: true, had: { mobs: {}, raids: {}, bands: [] } });
+      const reach = heldReach(plan), had = hadReach(plan);
+      none = chainPlan(g, data, sim, [], { reach, had }); taken = chainPlan(g, data, sim, [lantern], { reach, had });
+      return null;
+    }, { rest: false });
+    // the plan beats the goblin a quest asks for one kill of: that quest is done at the start of any chain measured
+    assert.ok(none.begun && none.begun.quests.length > 0 && Math.abs(none.hours - plan.hours) > 1, JSON.stringify(none.begun) + ' ' + none.hours + ' against ' + plan.hours);
+    near(built.steps[0].gain, none.hours - taken.hours);
+  } finally { planDefaults.quests = false; }
 });

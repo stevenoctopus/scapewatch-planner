@@ -556,9 +556,27 @@ an expected count over all its columns). Luck has no memory: an account that rol
 one is as far from it as before, so the rolls it still pays for are more on average than the half counted here
 (for N rolls by the way at chance p, (1 - p)^N / p against 1/p - N): on the side of too few hours. An entry won
 within a step does not speed up that same step (too many hours, by a part of one step). An account as it is
-played has no `toward`: the XP it holds without the pet is gone (`gifts.heldXp`), as before. Not carried yet: a
-quest's rewards (its XP, lamps, gold and tool come only with the quest's own entry as a step), and the items a
-step makes beyond what it asks.
+played has no `toward`: the XP it holds without the pet is gone (`gifts.heldXp`), as before. Not carried yet: the
+items a step makes beyond what it asks.
+
+QUESTS ARE DONE BY THE WAY (chain.js questReady, a step's `quests` and `questXp`). A quest costs no time of its
+own in a plan (its steps are visits, which the model gives no place; rule quest.visitStep is open), and a plan
+hands out none of its rewards (`future` false: the cautious side). In a chain that left all 200 quests undone to
+the end: their 57.9 million XP (15.0 million of it Alms; 44 million from quests that ask a level of 70 or more),
+their 15 million gold and the 24 unlocks among their rewards never reached the account. Now, behind each step,
+every quest the game would let begin (its levels, total level, earlier quests, count of quests done and unlocks:
+entries/world.js gatesOf) whose steps can be had is done: a mob to kill is one the plans so far beat, a dungeon
+one they clear or ran, a Fortress wave one their runs reached (`unit:` counts in `sim.toward`). Its entry and
+unlocks are owned, its XP is paid at the Alms tiers' bonus of that moment and no other (sim/quests.js
+questXpBonus; the levels it gives count at once, for the next quest too), and its gold is in the bank (a step's
+`took.gold`: what its answer gives away beyond what it makes is gone from there). Not handed out: a quest's lamps,
+chests and materials, and its reroll credits (a step of a chain is given no credits at hand either): on the side
+of too many hours. An ESTIMATE on the side of too few hours where the visits of a quest cost time that no task
+of the route passes by anyway. A chain does the quests the account can do as it stands before its first step (the
+result's `begun`). The builder measures a candidate against the chain of no steps where that chain begins with
+quests (build.js baseOf): the plan it holds was made before them, with a mob it beats they are done at the start
+of every chain it measures, and they would count as the gain of any step, the worthless ones too. (Found on an
+account of all skills at 20 with a Copper Dagger: one quest of a kill, 26,000 hours between the two.)
 
 THE FIRST CRAFTS ARE IN THE PLAN (plan.js planInput option `firsts`, planDefaults.firsts, rates.unpriced; model.js
 a recipe's `unit`; chain.js `crafted`). The log asks for the first craft of 383 recipes and the first finish of 61

@@ -110,9 +110,10 @@ export function taskWalk({ from, to, distance, bankTrip, slots, bag }) {
  * What a plan counts where its caller does not say: `queue`, whether a task done has to be an option of its row
  * (queueOf), `levers`, whether the levers can be set anew for every row (false: all as they are set now), and
  * `order`, whether the nearest of the rows is taken next (nearestShare; false: the tasks in the order they come). `nodes`, whether a plan with the credits its own tasks earn sets the node levers too (nodeFocus). `small`, whether tasks can be rolled small (smallLevers). A plan with the queue takes three to four times as long to solve; a test or a comparison that is not
- * about the queue can turn it off here for all the plans made after.
+ * about the queue can turn it off here for all the plans made after. `quests`, whether a chain does the quests its
+ * account can do by the way (chain.js; false: no quest is done but as the step of its own entry).
  */
-export const planDefaults = { queue: true, levers: true, order: true, nodes: true, small: true, firsts: true, trades: true };
+export const planDefaults = { queue: true, levers: true, order: true, nodes: true, small: true, firsts: true, trades: true, quests: true };
 
 // the queue rows found to hold a plan up, kept by the game (economy.js solveEconomy's `active`)
 const rowsKept = new WeakMap();

@@ -4,11 +4,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chainPlan, chainCan, stepCost, stepPlan, poolDraw } from '../src/solver/policy/chain.js';
 import { orderPlan } from '../src/solver/policy/order.js';
-import { planOf, planInput, farHours, heldReach, hadReach } from '../src/solver/policy/plan.js';
+import { planOf, planInput, planDefaults, farHours, heldReach, hadReach } from '../src/solver/policy/plan.js';
 import { gameSim } from '../src/solver/sim/game.js';
 import { game, logData, logMissing } from './solver/game.js';
 
 const skip = logMissing() || false;
+// the tests here of other things: an account that does no quest by the way (the last test is of the quests)
+planDefaults.quests = false;
+const withQuests = fn => { planDefaults.quests = true; try { return fn(); } finally { planDefaults.quests = false; } };
 const near = (a, b, eps = 1e-6) => assert.ok(Math.abs(a - b) <= eps * Math.max(1, Math.abs(b)), a + ' is not ' + b);
 const lantern = 'feeble/feeble_rage_slime/enchanted_lantern_t1';
 
@@ -74,7 +77,7 @@ test('real game: what an account once beat or cleared stays its own (`had`): a m
   assert.ok(stepCost(g, data, sim, delve, { had }).hours > 0);
   // and it carries on what each step's plan had: whoever chooses the steps is told (the third argument)
   const seen = [];
-  chainPlan(g, data, sim, (i, done, got) => { seen.push(got); return [delve, { skill: 'fish', level: 2 }][i]; }, { had, rest: false });
+  chainPlan(g, data, sim, (i, done, got) => { seen.push(got); return [delve, { skill: 'fish', level: 10 }][i]; }, { had, rest: false });
   assert.equal(seen.length, 3);
   assert.deepEqual(seen[0], had);
   for (const got of seen.slice(1)) {
@@ -83,7 +86,7 @@ test('real game: what an account once beat or cleared stays its own (`had`): a m
   }
   // with nothing had before: what the steps' plans beat
   const fresh = [];
-  chainPlan(g, data, sim, (i, done, got) => { fresh.push(got); return [{ skill: 'fish', level: 2 }][i]; }, { rest: false });
+  chainPlan(g, data, sim, (i, done, got) => { fresh.push(got); return [{ skill: 'fish', level: 10 }][i]; }, { rest: false });
   assert.deepEqual([fresh[0], Object.keys(fresh[1].mobs), fresh[1].raids], [{ mobs: {}, raids: {}, bands: [] }, beaten, {}]);
 });
 
@@ -175,7 +178,7 @@ test('real game: a talent as a step: no hours, the node held for every step afte
   assert.deepEqual(sim.d.raidTrees.fortify.allocated, []);
   // the same plan as that of the account with the node allocated
   sim.talent('fortify', node);
-  near(planOf(g, data, sim, { inputs: true }).hours, chain.hours);
+  near(chainPlan(g, data, sim, []).hours, chain.hours);
   // a second node needs a second point: a new account has one
   assert.throws(() => chainPlan(g, data, sim, [{ talent: sim.d.raidTrees.fortify.allocated[0] === 'fortify_n1' ? 'fortify_n2' : 'fortify_n1', tree: 'fortify' }], { rest: false }), /no_points/);
 });
@@ -384,10 +387,10 @@ test('real game: a combat potion to drink in fights from now on is a step (`drin
   assert.deepEqual([sim.drinks, JSON.stringify(sim.d.activePotions)], [undefined, before]);
   // in a chain: behind the step the account drinks it, and all is put back afterwards
   const seen = [];
-  const chain = chainPlan(g, data, sim, i => { seen.push([{ ...(sim.drinks || {}) }, ((sim.d.activePotions.melee || [])[0] || {}).potionId]); return [step, { skill: 'fish', level: 2 }][i]; });
+  const chain = chainPlan(g, data, sim, i => { seen.push([{ ...(sim.drinks || {}) }, ((sim.d.activePotions.melee || [])[0] || {}).potionId]); return [step, { skill: 'fish', level: 10 }][i]; });
   assert.deepEqual(seen, [[{}, undefined], [{ melee: 'skirmish_potion_t0' }, 'skirmish_potion_t0'], [{ melee: 'skirmish_potion_t0' }, 'skirmish_potion_t0']]);
   assert.deepEqual([sim.drinks, JSON.stringify(sim.d.activePotions)], [undefined, before]);
-  assert.ok(Math.abs(chain.hours - chainPlan(g, data, sim, [{ skill: 'fish', level: 2 }]).hours) > 1e-3);
+  assert.ok(Math.abs(chain.hours - chainPlan(g, data, sim, [{ skill: 'fish', level: 10 }]).hours) > 1e-3);
   // what cannot be a step: no combat potion, one the Brew level does not finish yet, one it drinks already
   assert.throws(() => stepCost(g, data, sim, { drink: 'copper_ore' }), /no combat potion/);
   assert.throws(() => stepCost(g, data, sim, { drink: 'war_potion_t10' }), /brew level/);
@@ -540,3 +543,48 @@ test('real game: what a step\'s answer rolls by the way is carried on (byway.js)
   chainPlan(g, data, sim, i => (i === 0 ? { skill: 'mine', level: 99 } : (cape.owned = sim.book.owned.has('capes/mine/cape'), null)), { rest: false, probe: true });
   assert.deepEqual([cape.owned, sim.book.owned.has('capes/mine/cape')], [true, false]);
 });
+
+test('real game: a quest is done by the way as soon as the game lets it begin and its steps can be had (a quest costs no time of its own in a plan): its entry is owned, its XP paid, its gold in the bank, and the quests that waited on it or on its XP follow', { skip }, () => withQuests(() => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 });
+  const before = { done: sim.d.quests.completed.length, gold: sim.items.get('gold') || 0, xp: sim.account.skills.discover.xp, owned: sim.book.owned.size };
+  const seen = {};
+  // (a new account, before its first step: `begun`; behind a step it is the step's `quests`, `questXp` and `won`)
+  const chain = chainPlan(g, data, sim, () => {
+    Object.assign(seen, { done: [...sim.d.quests.completed], gold: sim.items.get('gold') || 0, alms: sim.account.skills.alms.level,
+      levels: Object.fromEntries(Object.entries(sim.account.skills).map(([k, s]) => [k, s.level])), discover: sim.account.skills.discover.xp });
+    seen.entries = seen.done.map(id => sim.book.owned.has('quests/' + id));
+    return null;
+  }, { rest: false });
+  const step = chain.begun, quest = id => data.quests.find(q => q.id === id);
+  // the trade route asks Discover 1, Barter 1 and three visits: done at once, and so are the others like it
+  assert.ok(step.quests.includes('longha_trade_route') && step.quests.length >= 10, step.quests.join());
+  assert.deepEqual([...seen.done].sort(), [...step.quests].sort());
+  assert.ok(seen.entries.every(Boolean) && step.quests.every(id => step.won.includes('quests/' + id)));
+  // each of them could begin as the account then was, and none has a step the account cannot have yet
+  for (const id of step.quests) {
+    const q = quest(id);
+    for (const [skill, n] of Object.entries(q.levelRequirements || {})) assert.ok(seen.levels[skill] >= n, id + ' asks ' + skill + ' ' + n);
+    for (const r of q.questRequirements || []) assert.ok(step.quests.includes(r), id + ' waits on ' + r);
+    assert.ok(q.steps.every(s => s.type !== 'raid'), id);
+  }
+  assert.ok(!step.quests.includes('drypocket_rift_split')); // (Slay 44, and a Dire Imp to kill)
+  // their XP as the quests write it (Alms under its first tier of the quest bonus); their gold in the bank
+  assert.ok(seen.alms < 25, String(seen.alms));
+  const sum = pick => step.quests.reduce((t, id) => t + pick(quest(id).rewards), 0);
+  near(step.questXp.discover, sum(r => (r.xp || {}).discover || 0));
+  near(seen.discover, before.xp + step.questXp.discover);
+  near(seen.gold, before.gold + sum(r => (r.items || []).filter(x => x.itemId === 'gold').reduce((t, x) => t + x.quantity, 0)));
+  // a step that reaches a level a quest asks is followed by that quest (Vigor 10: the hill walk's)
+  const later = data.quests.find(q => !step.quests.includes(q.id) && (q.questRequirements || []).every(r => step.quests.includes(r)) && q.steps.every(s => s.type === 'visit')
+    && Object.entries(q.levelRequirements).filter(([skill, n]) => seen.levels[skill] < n).length === 1 && !q.totalLevelRequirement && !q.questCountRequirement && !q.unlockRequirements);
+  const [skill, level] = Object.entries(later.levelRequirements).find(([sk, n]) => seen.levels[sk] < n);
+  const [reached] = chainPlan(g, data, sim, [{ skill, level }], { rest: false }).steps;
+  assert.ok(reached.quests.includes(later.id) && reached.won.includes('quests/' + later.id) && reached.questXp[skill] >= later.rewards.xp[skill], JSON.stringify([later.id, reached.quests]));
+  // the account is left as it was
+  assert.deepEqual([sim.d.quests.completed.length, sim.items.get('gold') || 0, sim.account.skills.discover.xp, sim.book.owned.size], [before.done, before.gold, before.xp, before.owned]);
+  // a chain of no steps is then the plan of the account once the quests it can do at once are done (`begun`)
+  let plan;
+  const none = chainPlan(g, data, sim, () => { plan = planOf(g, data, sim, { inputs: true }).hours; return null; });
+  near(none.hours, plan);
+  assert.ok(none.begun.quests.includes('longha_trade_route') && none.hours < planOf(g, data, sim, { inputs: true }).hours);
+}));

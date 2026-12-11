@@ -20,6 +20,8 @@ import { boundModel } from '../bound/model.js';
 import { solveEconomy, worth } from '../bound/economy.js';
 import { orElse, faulted } from '../lp/lp.js';
 import { withOwned } from '../entries/index.js';
+import { gatesOf as unitGates } from '../entries/world.js';
+import { questXpBonus } from '../sim/quests.js';
 import { crafting, finishing } from '../sim/craft.js';
 import { potionOf } from '../sim/potions.js';
 import { wear, suits } from '../sim/gear.js';
@@ -89,7 +91,9 @@ const nameOf = step => ({ entry: () => step, craft: () => craftsOf(step).join(' 
  * A function is told it as its third argument.
  * Returns { hours, steps: [{ step, hours, xp: { skill: XP the step's answer pays }, tasks: { skill: tasks its answer
  * finishes }, took?: { item: what its answer took from the bank }, won?: [entry id] (what the step wins by the way:
- * byway.js; an entry at a level it reaches is among them) }], rest (the hours of the plan
+ * byway.js; an entry at a level it reaches and the entries of the quests done with it are among them), quests?:
+ * [quest id] (the quests done by the way with the step), questXp?: { skill: the XP they pay } }], begun?: { won,
+ * quests, questXp } (what the account has at once, before the first step: the quests it can do as it is), rest (the hours of the plan
  * of what is left once every step is behind the account; not solved and 0 with `rest` false) }. `grown`: the rest
  * with the lever credits its own tasks earn (plan.js grownCredits; `restToday` is then the rest with the pools of
  * its first day all the way: the two ends between which the rest lies). `restFar`: the hours of the rest that are
@@ -122,8 +126,27 @@ export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wante
   };
   const dropOf = id => (byId.get(id).need.ways || []).some(w => w.from.of === 'lootRoll') && world.items[id.split('/').at(-1)] ? id.split('/').at(-1) : null;
   const byWay = new Set(); // the entries the steps behind the account won by the way
-  const behind = (step, xp, fn, tasks = {}, took = {}, crafted = [], made = {}, record = null) => {
-    const was = Object.fromEntries(Object.keys(xp).map(skill => [skill, { ...skills[skill] }]));
+  // quests: a quest costs no time of its own in a plan (bound/model.js), so it is done by the way as soon as the
+  // game lets it begin (its levels, total level, earlier quests, count of quests done and unlocks) and its steps
+  // can be had: a mob to kill is one the plans so far beat, a dungeon one they clear or ran, a Fortress wave one
+  // their runs reached. Its entry and unlocks are owned, its XP paid at the Alms tiers' bonus of the moment (no
+  // other bonus: sim/quests.js), its gold put in the bank. Not handed out: its other items (lamps, chests,
+  // materials) and its reroll credits, which a step of a chain is not given either
+  const questEntries = new Map(), questUnits = new Set();
+  for (const e of sim.log.entries) for (const w of e.need.ways || []) if (w.from.of === 'quest') (questEntries.get(w.from.quest) || questEntries.set(w.from.quest, []).get(w.from.quest)).push(e.id);
+  for (const q of world.quests.values()) for (const st of q.steps || []) if (st.type === 'raid') questUnits.add(st.wave !== undefined ? 'reach:' + st.raidId + '/' + st.wave : 'run:' + st.raidId);
+  const unitHad = res => ((sim.toward && sim.toward.get('unit:' + res)) || 0) >= 1 - 1e-9;
+  const questReady = (q, got) => {
+    const gates = unitGates(world, { of: 'quest', quest: q.id }), done = d.quests.completed;
+    for (const [skill, n] of Object.entries(gates.levels)) if (!skills[skill] || skills[skill].level < n) return false;
+    if (gates.totalLevel && Object.values(skills).reduce((t, x) => t + x.level, 0) < gates.totalLevel) return false;
+    if ((gates.quests || []).some(id => !done.includes(id)) || (gates.questCount && done.length < gates.questCount)) return false;
+    if (gates.unlocks && G.unmetQuestUnlockRequirements(q, d.unlocks, d.itemsData).length) return false;
+    return (q.steps || []).every(st => st.type === 'visit' || (st.type === 'kill' ? !!got.mobs[st.mobId]
+      : st.type === 'raid' && (st.wave !== undefined ? unitHad('reach:' + st.raidId + '/' + st.wave) : !!got.raids[st.raidId] || unitHad('run:' + st.raidId))));
+  };
+  const behind = (step, xp, fn, tasks = {}, took = {}, crafted = [], made = {}, record = null, got = { mobs: {}, raids: {} }) => {
+    const was = Object.fromEntries(Object.keys(skills).map(skill => [skill, { ...skills[skill] }]));
     // the bank: what the step's answer took from it is gone, and a mob's drop won is in it (one of the item)
     const bank = new Map();
     const move = (item, n) => { if (!bank.has(item)) bank.set(item, sim.items.get(item)); const now = Math.max(0, (sim.items.get(item) || 0) + n); if (now > 0) sim.items.set(item, now); else sim.items.delete(item); };
@@ -133,19 +156,49 @@ export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wante
     // what the step wins beside itself: the log's first craft of what it crafted or finished, what its answer rolled
     // by the way (byway.js), and the entries at a level its XP reaches. Owned while `fn` runs, a drop in the bank
     // and, where it is gear that suits the loadout better than what its slot wears, put on (gear.js suits)
+    const has = id => sim.book.owned.has(id), all = [], questsDone = new Set(), questXp = {};
+    // `ids` owned while the rest runs; then, as the account is with them, the quests that can be done now and the
+    // entries at a level its XP reaches, which are owned in their turn (a quest's XP and unlocks can open the next)
+    const settle = ids => {
+      const inner = () => {
+        const more = [], ready = planDefaults.quests ? [...world.quests.values()].filter(q => !d.quests.completed.includes(q.id) && !questsDone.has(q.id) && questReady(q, got)) : [];
+        if (ready.length) {
+          const bonus = questXpBonus(G, skills.alms ? skills.alms.level : 1);
+          let levels = 0;
+          for (const q of ready) {
+            questsDone.add(q.id);
+            for (const [skill, base] of Object.entries(q.rewards.xp || {})) {
+              const sk = skills[skill], from = sk.level, amount = base * (1 + bonus);
+              sk.xp = Math.min(G.XP_HARD_CAP, sk.xp + amount); sk.level = levelAt(skill, sk.xp, sk.level); levels += sk.level - from;
+              questXp[skill] = (questXp[skill] || 0) + amount;
+            }
+            for (const r of q.rewards.items || []) if (r.itemId === 'gold') move('gold', r.quantity);
+            const mine = (questEntries.get(q.id) || []).filter(id => !has(id) && !more.includes(id));
+            if (!mine.includes('quests/' + q.id)) throw new Error('chain: quest ' + q.id + ' has no entry of its own to be done by');
+            more.push(...mine);
+          }
+          if (pools) pools.shared += levels * (G.TOTAL_CREDIT_PER_LEVEL_UP || 0);
+        }
+        const reached = a => (a.xp !== undefined ? skills[a.skill].xp + 1e-6 >= a.xp : skills[a.skill].level >= a.level);
+        for (const e of sim.log.entries) if (e.need.at && !has(e.id) && e.need.at.every(reached)) more.push(e.id);
+        if (more.length) return settle(more);
+        if (record && all.length) record.won = all;
+        if (record && questsDone.size) { record.quests = [...questsDone]; record.questXp = questXp; }
+        return fn();
+      };
+      for (const id of ids) { sim.book.owned.add(id); byWay.add(id); all.push(id); }
+      try { return ids.length ? withOwned(d, ids.map(id => byId.get(id)), G.SHARD_SETS, inner) : inner(); }
+      finally { for (const id of ids) { sim.book.owned.delete(id); byWay.delete(id); } }
+    };
     const own = () => {
-      const has = id => sim.book.owned.has(id);
       const firsts = crafted.map(item => firstOf.get(item)).filter(e => e && !has(e.id)).map(e => e.id);
-      for (const id of firsts) sim.book.owned.add(id);
+      for (const id of firsts) sim.book.owned.add(id); // (owned before the rolls are counted: no roll wins them again)
       const before = sim.toward, rolls = rollsOf(made, before || new Map(), spent);
-      const won = [...firsts, ...rolls.won];
-      for (const id of rolls.won) sim.book.owned.add(id);
-      const reached = a => (a.xp !== undefined ? skills[a.skill].xp + 1e-6 >= a.xp : skills[a.skill].level >= a.level);
-      for (const e of sim.log.entries) if (e.need.at && !has(e.id) && e.need.at.every(reached)) { sim.book.owned.add(e.id); won.push(e.id); }
-      if (record && won.length) record.won = won;
+      for (const id of firsts) sim.book.owned.delete(id);
+      // (the runs and waves a quest's steps ask for, as the chain's answers made them)
+      for (const res of questUnits) { const n = (made[res] || 0) + ((before && before.get('unit:' + res)) || 0); if (n > 0) rolls.toward.set('unit:' + res, n); }
       const worn = d.equipmentLoadouts;
       sim.toward = rolls.toward;
-      for (const id of won) byWay.add(id);
       try {
         for (const id of rolls.won) {
           const item = dropOf(id);
@@ -153,9 +206,8 @@ export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wante
           move(item, 1);
           if (suits(d, G, sim.loadout, item)) { if (d.equipmentLoadouts === worn) d.equipmentLoadouts = structuredClone(worn); wear(d, G, () => 1, sim.loadout, item, readings); }
         }
-        return won.length ? withOwned(d, won.map(id => byId.get(id)), G.SHARD_SETS, fn) : fn();
+        return settle([...firsts, ...rolls.won]);
       } finally {
-        for (const id of won) { sim.book.owned.delete(id); byWay.delete(id); }
         d.equipmentLoadouts = worn;
         if (before === undefined) delete sim.toward; else sim.toward = before;
       }
@@ -240,10 +292,12 @@ export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wante
     const next = r ? { mobs: { ...got.mobs, ...r.mobs }, raids: { ...got.raids, ...r.raids }, bands: [...new Set([...got.bands, ...(r.chaosSole || [])])] } : got;
     const record = { step, ...(taken !== step ? { got: taken.got } : {}), ...cost };
     out.push(record);
-    behind(taken, cost.xp, () => go(i + 1, next, at), cost.tasks, cost.took, full.crafted, full.made, record);
+    behind(taken, cost.xp, () => go(i + 1, next, at), cost.tasks, cost.took, full.crafted, full.made, record, next);
   };
-  go(0, had || { mobs: {}, raids: {}, bands: [] });
-  return { hours: out.reduce((t, s) => t + s.hours, 0) + rest, steps: out, rest, ...(far !== undefined ? { restFar: far } : {}), ...(today !== undefined ? { restToday: today } : {}) };
+  // (before the first step: what the account can have at once, as behind a step: the quests it can do now)
+  const begun = {}, got0 = had || { mobs: {}, raids: {}, bands: [] };
+  behind({ skill: null, level: 0 }, {}, () => go(0, got0), {}, {}, [], {}, begun, got0);
+  return { hours: out.reduce((t, s) => t + s.hours, 0) + rest, steps: out, rest, ...(begun.won ? { begun } : {}), ...(far !== undefined ? { restFar: far } : {}), ...(today !== undefined ? { restToday: today } : {}) };
 }
 
 /**
@@ -375,6 +429,12 @@ export function stepPlan(game, data, sim, step, { readings = PLAN, luck = 1, spe
       let net = 0;
       for (const [id, n] of r.x) { const c = columns.get(id); net += n * (((c.uses || {})[res] || 0) - ((c.makes || {})[res] || 0)); }
       if (net > 1e-6) took[res.slice(5)] = Math.min(free, Math.ceil(net - 1e-6)); // (whole things: a part of one taken is the thing gone)
+    }
+    // (and the gold: what the answer gives away or pays beyond what it makes)
+    if (model.resources.gold && model.resources.gold.free > 0) {
+      let net = 0;
+      for (const [id, n] of r.x) { const c = columns.get(id); net += n * (((c.uses || {}).gold || 0) - ((c.makes || {}).gold || 0)); }
+      if (net > 1e-6) took.gold = Math.min(model.resources.gold.free, net);
     }
     // a level's step leaves the account at that level at least (the XP at hand counted toward it)
     if (k === 'level') xp[step.skill] = Math.max(xp[step.skill] || 0, data.xpTable[step.level] - skills[step.skill].xp);

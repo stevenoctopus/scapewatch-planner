@@ -427,6 +427,10 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
   // steps beat and cleared (chain.js tells it), the bands of the plans made here; every plan and measure is held to it
   let had = null;
   const havingHad = got => ({ ...got, bands: [...new Set([...got.bands, ...(had ? had.bands : [])])] });
+  // what a candidate's chain is measured against: the plan of the account as it is, or, where the account can do
+  // quests at once with what that plan beats and clears (chain.js: done before a chain's first step), the chain of
+  // no steps: those quests are had with any step and with none, and are no gain of the candidate
+  const baseOf = (plan, held, had) => (chainPlan(game, data, sim, [], { readings, reach: held, had, rest: false }).begun ? chainPlan(game, data, sim, [], { readings, reach: held, had }).hours : plan.hours);
   const gates = id => gatesOf(game, data, sim, id, { readings, had, luck });
   // a rung the XP of the steps before it has already passed is left out when its turn comes
   // (and an item of a gate that the account wears by then is not made again)
@@ -543,7 +547,8 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
     if (fresh.length) {
       const plan = planOf(game, data, sim, { readings, inputs: true, had: havingHad(got) }), held = heldReach(plan);
       had = hadReach(plan);
-      for (const c of fresh) kinds.set(c.key, { at: i, gain: plan.hours - chainPlan(game, data, sim, [{ talent: c.id, tree: c.tree }], { readings, reach: held, had }).hours });
+      const base = baseOf(plan, held, had);
+      for (const c of fresh) kinds.set(c.key, { at: i, gain: base - chainPlan(game, data, sim, [{ talent: c.id, tree: c.tree }], { readings, reach: held, had }).hours });
     }
     const best = open.reduce((a, c) => (kinds.get(c.key).gain > kinds.get(a.key).gain ? c : a));
     return { step: { talent: best.id, tree: best.tree }, note: { gain: kinds.get(best.key).gain } };
@@ -679,6 +684,8 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
     // were not counted before; those hours are no loss of the step that brings the day.)
     // (candidates behind the same gate plan it once: chain.js chainPlan's `memo`, for the account and `had` of this step)
     const held = heldReach(plan), memo = new Map(), probes = new Map();
+    let base; // (baseOf, found when the first candidate is measured: a step with none to measure asks no plan for it)
+    const from = () => (base === undefined ? (base = baseOf(plan, held, had)) : base);
     const measure = c => {
       if (c.members) return measurePool(c);
       c.gates = typeof c.step === 'string' ? gates(c.step) : c.set !== undefined ? setGates(c) : c.whet !== undefined ? whetGates(c) : [];
@@ -690,7 +697,7 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
         // gate are the slow part, and a candidate looked at again mostly still cannot be had)
         if (c.gates.length && !chainCan(game, data, sim, left.filter(s => !passed(s)), { readings, had, memo: probes })) throw new Error('not to be had behind its gate');
         const r = chainPlan(game, data, sim, next, { readings, reach: held, had, memo });
-        c.gain = plan.hours - r.hours; c.hours = r.hours - r.rest;
+        c.gain = from() - r.hours; c.hours = r.hours - r.rest;
         c.rate = c.hours > 0 ? c.gain / c.hours : c.gain > 0 ? Infinity : 0;
       } catch (e) { if (e.fault) throw e; c.gain = 0; c.rate = -Infinity; } // not to be had as the account is (a fault of the solver is no such answer: lp.js orElse)
     };
@@ -709,7 +716,7 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
             // (a band's special is measured worn: owned alone it changes nothing; one that is no gain worn would not be put on, and gains nothing)
             const next = walker(sim, [...c.gates, { pool: c.step.pool, got: m.id }, ...(c.band ? [{ wear: m.id.split('/').at(-1) }] : [])]);
             const r = chainPlan(game, data, sim, next, { readings, luck, reach: held, had, memo });
-            m.gain = plan.hours - r.hours; m.hours = r.hours - r.rest;
+            m.gain = from() - r.hours; m.hours = r.hours - r.rest;
             if (c.band) m.gain = Math.max(0, m.gain);
           } catch (e) { if (e.fault) throw e; m.gain = 0; m.hours = Infinity; }
         }
