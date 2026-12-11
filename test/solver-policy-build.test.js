@@ -433,8 +433,11 @@ test('real game: a dungeon\'s gate chooses its food: of the gate on the food the
 });
 
 test('real game: a whetstone behind the blueprint of a dungeon the account does not clear is taken with the dungeon\'s gate: the training that clears it, the blueprint, the whetstone', { skip }, () => {
+  // (every skill at 30: at 20 the gate is eight rungs, and the account a chain brings up them, which trains a
+  // little more than the rungs ask, clears none of its twenty runs where the account the gate was tried on
+  // cleared one: a gate is by its making the least that clears at all, and a run's luck moves with the account)
   const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), skills = sim.account.skills;
-  for (const k of Object.keys(skills)) sim.account.addXp(k, data.xpTable[20] - skills[k].xp);
+  for (const k of Object.keys(skills)) sim.account.addXp(k, data.xpTable[30] - skills[k].xp);
   sim.items.set('iron_dagger', 1); sim.equip(sim.loadout, 'iron_dagger');
   Object.assign(sim.vitals, { hp: sim.d.getEffectiveMaxHP(), spirit: sim.d.getEffectiveMaxSpirit() }); sim.touch();
   const gate = gatesOf(g, data, sim, 'raid_feeble/whetstone_blueprint_1');
@@ -445,21 +448,23 @@ test('real game: a whetstone behind the blueprint of a dungeon the account does 
   // before the blueprint: rungs alone, the dungeon's gate as gatesOf reads it (the food it chooses first, then the
   // levels that clear the Feeble Dungeon on that food), each told as part of the whetstone's gate
   // (a rung the fights of the steps before it have passed is left out: training Strike pays Dodge too)
-  assert.ok(at > 0 && steps.slice(0, at).every(s => s.level > 20 && gate.some(x => x.skill === s.skill && x.level === s.level)), JSON.stringify(steps));
+  assert.ok(at > 0 && steps.slice(0, at).every(s => s.level > 30 && gate.some(x => x.skill === s.skill && x.level === s.level)), JSON.stringify(steps));
   assert.ok(gate.filter(s => s.skill === 'fish' || s.skill === 'cook').every(s => steps.slice(0, at).some(x => x.skill === s.skill && x.level === s.level)), JSON.stringify(steps));
   assert.ok(steps.slice(0, at).some(s => s.skill === 'strike' || s.skill === 'heft'), JSON.stringify(steps));
   assert.ok(built.steps.slice(0, -1).every(s => JSON.stringify(s.gate) === JSON.stringify(last)));
   assert.ok(built.steps.at(-1).gain > 0 && built.steps[at].hours > 0, JSON.stringify(built.steps.at(-1)));
-  assert.equal(skills.strike.level, 20); // (the account is left as it was)
+  assert.equal(skills.strike.level, 30); // (the account is left as it was)
 });
 
 test('real game: where no training or food clears a dungeon, the Chef\'s Spices and Hot Sauces of the Fortress bands the account\'s runs reach are weighed as its gate: the fewest that do it, as hits of their pools until each is had', { skip }, () => {
   const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), skills = sim.account.skills, tablet = 'raid_fell/dungeon_tablet_t4';
   for (const k of Object.keys(skills)) sim.account.addXp(k, data.xpTable[g.G.maxLevelFor(k)] - skills[k].xp);
   for (const piece of ['dagger', 'shield', 'helmet', 'platebody', 'platelegs', 'gloves', 'belt']) { sim.items.set('starfallen_' + piece, 1); sim.equip(sim.loadout, 'starfallen_' + piece); }
-  // (one clone on a loadout with nothing on it: with all four on the host's the Fell Dungeon is cleared by a run in
-  // twenty or thirty, which twenty dry runs show or miss by their luck)
-  sim.clones = [sim.loadout, sim.loadout, sim.loadout, Object.keys(g.G.LOADOUT_DEFS).find(id => id !== sim.loadout)];
+  // (two clones on a loadout with nothing on it: with all four on the host's the Fell Dungeon is cleared by a run in
+  // twenty or thirty, which twenty dry runs show or miss by their luck, and with one bare clone the Helm of the
+  // Depths alone clears one run in twenty)
+  const bare = Object.keys(g.G.LOADOUT_DEFS).find(id => id !== sim.loadout);
+  sim.clones = [sim.loadout, sim.loadout, bare, bare];
   Object.assign(sim.vitals, { hp: sim.d.getEffectiveMaxHP(), spirit: sim.d.getEffectiveMaxSpirit() }); sim.touch();
   const before = JSON.stringify([skills, [...sim.book.owned], sim.d.equipmentLoadouts, sim.d.unlocks]);
   const cleared = () => raidOdds(g, sim, 'fell', { runs: 20, stock: { whale: 5000 } }).cleared;
@@ -468,18 +473,18 @@ test('real game: where no training or food clears a dungeon, the Chef\'s Spices 
   assert.equal(cleared(), 0);
   assert.deepEqual(gatesOf(g, data, sim, tablet, { rares: false, potions: false }), []);
   // a bite heals a fifth more for each Chef's Spice (and comes a quarter second sooner for each Hot Sauce): the
-  // spices of the first two bands do it here, each by hits of its band's pool until luck gives it
+  // spices of the first three bands do it here, each by hits of its band's pool until luck gives it
   const gate = gatesOf(g, data, sim, tablet, { potions: false });
-  assert.deepEqual(gate, [{ pool: 'fortress_t1', until: 'raid_gauntlet/chef_spice_t1' }, { pool: 'fortress_t2', until: 'raid_gauntlet/chef_spice_t2' }]);
+  assert.deepEqual(gate, [1, 2, 3].map(t => ({ pool: 'fortress_t' + t, until: 'raid_gauntlet/chef_spice_t' + t })));
   assert.equal(JSON.stringify([skills, [...sim.book.owned], sim.d.equipmentLoadouts, sim.d.unlocks]), before);
   // as a chain takes it: a hit of the pool for as long as the spice is not owned, every member won on the way kept
   const hits = chainPlan(g, data, sim, () => (sim.book.owned.has(gate[0].until) ? null : { pool: gate[0].pool }), { rest: false });
   assert.ok(hits.steps.length >= 1 && hits.steps.at(-1).got === gate[0].until && new Set(hits.steps.map(s => s.got)).size === hits.steps.length, JSON.stringify(hits.steps.map(s => s.got)));
-  // with one spice owned the dungeon is not cleared yet, with both it is
+  // with one or two of the spices owned the dungeon is not cleared yet, with all three it is
   for (const [k, step] of gate.entries()) {
     const e = sim.log.entries.find(x => x.id === step.until); own(sim.d, e, g.G.SHARD_SETS); sim.book.owned.add(e.id);
     sim.touch();
-    assert.equal(cleared() > 0, k === 1);
+    assert.equal(cleared() > 0, k === gate.length - 1);
   }
 });
 

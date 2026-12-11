@@ -838,7 +838,8 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
      * the wave and back for the next; what that costs the host is as rule raid.death is read.
      * dry: a dry run ({ uniform: the luck to play it on, stock: { item: count } put at hand for this run alone,
      * only: true when the stock is all the food of the run, the food the account holds left out, waves: the luck
-     * the Chaos Dungeon's waves are made on, apart from the luck of the fights }):
+     * the Chaos Dungeon's waves are made on, apart from the luck of the fights, fresh: true for a run that starts
+     * at full HP and with no spirit, not as the account stands }):
      * what the run would be, with nothing paid, rolled, used up or kept, and the account, its clock and its own luck
      * left as they were (fight.js raidOdds); its result names `used`: { item: count } what it would have used up.
      * Returns { seconds, run (the run's own clock, the same), completed, wiped, waves (cleared), died (how often the host ran out of HP), damage (the
@@ -862,6 +863,9 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
         const stocked = new Map(sim.items);
         if (dry.uniform) source = dry.uniform;
         wavesLuck = dry.waves || null;
+        // (`fresh`: a plan's run, one of many of its kind: full HP, which the run before owes the food for, and no
+        // spirit, which nothing gives back between runs; the clones start as the host does, raid.clones)
+        if (dry.fresh) { sim.vitals.hp = d.getEffectiveMaxHP(); sim.vitals.spirit = 0; }
         try {
           const out = sim.raid(raidId, { dry: { playing: true }, until, clones: asked });
           out.used = {};

@@ -370,6 +370,11 @@ export function fightSheet(d, G, modules, mob, { loadout, held = () => 0, corrup
  * are so compared on the same waves (most of what one run differs from another by is its waves: on an account
  * tried with Dual Wield worn and not, what the two differed by in the seconds to wave 10 moved a seventh as much
  * from run to run as on one luck for all the runs). Each state's own figures are as far from the truth as before.
+ * Every run starts fresh (play.js raid's `fresh`): the host at full HP and with no spirit, whatever the account
+ * stands at. These are the runs of a plan, one after another of their kind: the HP a run ends short by is owed
+ * in food before the next (`short`), and nothing gives spirit back between runs. (The HP an account stands at
+ * says nothing of that: in a chain, whose steps are planned and not played, it is the HP of the account the
+ * chain began with, 20 of 140 HP at level 70, and every run began by eating five members up from it.)
  */
 export function raidRuns(game, sim, raidId, { runs = 20, seed = 1, stock = null, only = false, until = Infinity, from = 0 } = {}) {
   if (sim.touch) sim.touch(); // whoever asks may have changed the account from outside the simulator
@@ -381,7 +386,7 @@ export function raidRuns(game, sim, raidId, { runs = 20, seed = 1, stock = null,
   try {
     // (a dry run pays and rolls nothing, so what the account owns stands through all of them: the game's sum of
     // the combat bonus, asked for every sheet of every member, is asked once for each skill: kept.js)
-    const play = () => { for (let i = from; i < from + runs; i++) { const own = luck(i, 0); game.rollWith(own); out.push(sim.raid(raidId, { dry: { uniform: own, waves: luck(i, 1), stock, only }, until })); } };
+    const play = () => { for (let i = from; i < from + runs; i++) { const own = luck(i, 0); game.rollWith(own); out.push(sim.raid(raidId, { dry: { uniform: own, waves: luck(i, 1), stock, only, fresh: true }, until })); } };
     if (sim.d) keeping(sim.d, play, ['getCombatBonus']); else play();
   } finally { game.rollWith(was); }
   return out;
@@ -391,8 +396,8 @@ export function raidRuns(game, sim, raidId, { runs = 20, seed = 1, stock = null,
  * The odds of a dungeon run for the account of `sim` as it stands (its levels, gear, food, ammo and potions): an
  * ESTIMATE for whoever plans, by `runs` dry runs (play.js raid with `dry`: nothing of them is paid, used up or
  * kept) rolled from a source of this function's own (`seed`); the game's rolls and the simulation's luck go back
- * to whoever had them. Each run starts from the account as it is, so food eaten in one run is there again in the
- * next. Returns { cleared (the share of runs cleared), wiped, seconds (mean of a run, cleared or not), died (the
+ * to whoever had them. Each run starts from what the account holds, so food eaten in one run is there again in the
+ * next, and fresh (raidRuns): at full HP and with no spirit. Returns { cleared (the share of runs cleared), wiped, seconds (mean of a run, cleared or not), died (the
  * host's deaths a run), bites (food eaten a run, by the whole party), short (the HP the host ends a run below full), share (the host's mean share of the damage),
  * xp (the Delve XP a run pays on average, cleared or not),
  * used ({ item: mean count a run uses up: food, ammo }), spent ({ potion queue: mean charges a run spends }), times (the seconds of each run that cleared, shortest

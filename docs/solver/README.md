@@ -1641,6 +1641,17 @@ run owes the food that makes that up (its `short`, as the wave's row tells it, l
 as a tiered dungeon's clear does. Before this a reset cost only what was eaten during the run, which was about
 half of what a run reset at wave 20 takes on the account above. A host that is down when the run ends comes back
 full (rule raid.death as read) and owes nothing. Not in it: a run on two foods, and a run with no food.
+A PLAN'S RUN STARTS FRESH (fight.js raidRuns; play.js raid `dry.fresh`). FAULT found by reading where the hours
+left after a stored chain go: a Chaos Dungeon run reset at wave 10 ate 630 HP of food and the next twenty waves
+30 more. The dry runs started as the account stood, and the steps of a chain are planned, not played: the
+account of a chain stands for ever at the HP and spirit it began with (20 HP and 1 spirit, where level 70 has
+140 and 70), and a clone starts as the host stands (raid.clones). So every run of every dungeon began with five
+members at 20 HP and ate them up first, about 550 HP a run at level 70, and a party that begins so is wiped
+sooner than one that begins whole, which makes a dungeon ask for more strength than it does. Now every dry run
+behind a plan's figures starts fresh: the host at full HP, which is what the run before it owes its food for
+(`short`), and with no spirit, since nothing gives spirit back between runs (the cautious side: against full
+spirit a run costs under 1% more, less than the runs' own noise). A run played for real starts as the account
+stands, as before.
 THE LUCK OF A DRY RUN. A chain test then failed: with Dual Wield worn the rest of the game was 2% longer than
 with it owned, where the special only adds strikes. The ten runs of the two states were played on one luck after
 another, so the first extra strike sent every later run onto other waves, and what a run takes hangs mostly on

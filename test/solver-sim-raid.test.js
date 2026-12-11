@@ -285,6 +285,22 @@ test('a dry run of a dungeon tells what a run would be and leaves the account as
   assert.deepEqual(d.activePotions.melee, []);
 });
 
+test('a dry run told to start fresh starts every member at full HP and with no spirit, whatever the account stands at, and leaves the account as it stood', () => {
+  // (a plan's run: the run before it owes the food that fills the host up, and nothing gives spirit back between runs)
+  const low = makeRaid({ blows: [...Array(10).fill(0), ...tens(80)], uniform: seq(0.999) });
+  low.items.set('shrimp', 50);
+  Object.assign(low.vitals, { hp: 3, spirit: 7 });
+  const stood = makeRaid({ blows: [...Array(10).fill(0), ...tens(80)], uniform: seq(0.999) });
+  stood.items.set('shrimp', 50);
+  Object.assign(stood.vitals, { hp: stood.d.getEffectiveMaxHP(), spirit: 0 });
+  const fresh = low.raid('feeble', { dry: { uniform: seq(0.5), fresh: true } }), same = stood.raid('feeble', { dry: { uniform: seq(0.5) } });
+  assert.deepEqual(fresh, same);
+  assert.deepEqual([low.vitals.hp, low.vitals.spirit], [3, 7]);
+  // (as it stands, the low account's run is another: its members begin at 3 HP)
+  const asItStands = low.raid('feeble', { dry: { uniform: seq(0.5) } });
+  assert.notDeepEqual(asItStands, fresh);
+});
+
 test('a dry run leaves nothing behind of the potions it used up: the run after it is fought with them again', () => {
   // one charge: the first attack of a run has the potion, the others have not
   const d = client(), blows = tens(200);
@@ -501,6 +517,15 @@ test('on the real game: a dry run of the Chaos Dungeon meets the waves of its nu
     assert.deepEqual(waves(r).slice(0, n), waves(b[i]).slice(0, n));
   });
   assert.ok(new Set(a.map(r => waves(r).slice(0, 5).join('|'))).size > 1); // (each run its own waves)
+});
+
+test('on the real game: the dry runs behind a dungeon\'s odds start fresh: an account whose levels rose without play (20 HP of 140, 1 spirit of 70) has the runs of one standing at full HP', { skip }, () => {
+  const g = game(), data = logData(), full = levelled(g, data, 1, 70, 'platinum_dagger'), stale = levelled(g, data, 1, 70, 'platinum_dagger');
+  Object.assign(stale.vitals, { hp: 20, spirit: 1 });
+  for (const sim of [full, stale]) sim.account.addXp('delve', data.xpTable[20]);
+  for (const [raid, opts] of [['feeble', { runs: 3, seed: 9 }], ['chaos', { runs: 2, seed: 3, until: 10 }]])
+    assert.deepEqual(raidRuns(g, stale, raid, opts), raidRuns(g, full, raid, opts), raid);
+  assert.deepEqual([stale.vitals.hp, stale.vitals.spirit], [20, 1]);
 });
 
 test('on the real game: the dry runs behind a dungeon\'s odds, one by one: the same runs on the same seed, and the odds are their means', { skip }, () => {
