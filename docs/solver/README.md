@@ -614,13 +614,21 @@ setting; a dry dungeon run starts from the account's HP as it stands; a mix of f
 at the account's own setting; food held that the account's levels do not make is in no way of a fight; the share
 of clears under a Glyph's time is the first pick's for every way of a dungeon.
 
-POTIONS ARE DRUNK WHERE A CLEAR HANGS ON THEM (plan.js drinkAlways option `needed`, withoutRaidPotions; chain.js
-step { drink, needed: true }; build.js gatesOf option `potions`, on by default). The game has one switch for
-potions in dungeons, and the tool that starts the runs can flip it before each. So a potion drunk "as needed" is
-drunk in dungeons alone, and only in a tiered dungeon the account does not clear without it: the plan's dry runs
-play each dungeon without potions first and with them only where none of those runs clears (none in the Chaos
-Dungeon, none in slay fights). The dungeons it clears anyway cost no potions, and the day training, a spice or
-gear makes the dungeon its own without them, the potions stop by themselves. Estimates (40 dry runs, the top
+POTIONS ARE DRUNK WHERE THE CLEARS WITH THEM ARE CHEAPER (plan.js drinkAlways option `needed`, withoutRaidPotions,
+raidOptions; chain.js step { drink, needed: true }; build.js gatesOf option `potions`, on by default). The game
+has one switch for potions in dungeons, and the tool that starts the runs can flip it before each. So a potion
+drunk "as needed" is drunk in dungeons alone, and in a tiered dungeon only where the plan chooses the clears with
+it: the plan's dry runs play each dungeon without potions and with them, each a way of its own (run columns
+`run:<id>`, `run:<id>~<i>`; a way with potions uses what its runs spent of them), and where no run without them
+clears, with them alone (none in the Chaos Dungeon, none in slay fights). Until 2026-12-11 the runs with potions
+were played only where NONE of the runs without cleared: a dungeon cleared in one run of twenty without was then
+planned at twenty runs a clear, though every run cleared with the potion (every skill at its top, a plain
+Starfallen set with its belt, the Fell Dungeon: a clear with its food 97,400 s without, 11,100 s with; an
+estimate), and a dungeon cleared every time without never got the quicker clears with it (the Savage Dungeon on
+that account: 1,780 s without, 1,200 s with, the potions' making not counted). The way picked first (the gate of
+a dungeon reads its odds, a Glyph's time its clears) is the cheapest in time and food, the potions' making left
+out: a rule of thumb. The day training, a spice or gear makes the clears without them the cheaper ones, the
+potions stop by themselves. Estimates (40 dry runs, the top
 potions the Brew level finishes): all skills 30 in an Iron set, the Feeble Dungeon is cleared in 50% of runs
 without, 68% with the defensive potion, 80% with the melee one too; all 50 in Titanium, the Dire Dungeon in 0%,
 8% and 20%; every skill at its top in a plain Starfallen set, the Fell Dungeon in 0%, 90% and 98% (the Ancient

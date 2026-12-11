@@ -610,7 +610,7 @@ test('real game: the nearest of what a plan still counts at the floor\'s figures
   assert.ok(far.near.some(x => x.key.startsWith('kill:')));
 });
 
-test('real game: where no training or food clears a dungeon, a potion drunk as needed is weighed as its gate: the defensive potion the Brew level finishes, drunk only where no run without it clears', { skip }, () => {
+test('real game: where no training or food clears a dungeon, a potion drunk as needed is weighed as its gate: the defensive potion the Brew level finishes, drunk in the dungeons where the plan finds the clears with it cheaper', { skip }, () => {
   const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), skills = sim.account.skills, tablet = 'raid_fell/dungeon_tablet_t4';
   for (const k of Object.keys(skills)) sim.account.addXp(k, data.xpTable[g.G.maxLevelFor(k)] - skills[k].xp);
   for (const piece of ['dagger', 'shield', 'helmet', 'platebody', 'platelegs', 'gloves']) { sim.items.set('starfallen_' + piece, 1); sim.equip(sim.loadout, 'starfallen_' + piece); }

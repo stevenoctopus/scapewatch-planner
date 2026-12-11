@@ -601,8 +601,9 @@ export function fightsOf(game, data, sim, readings = PLAN) {
  * runs are played with it, and a plan that counts what things take prices every attack it lasts (currentRates'
  * `potions`) and makes the potion at the Brew panel. One potion a queue: the style's and the defensive one.
  * raidsOnly: the game's own switch, potions in dungeons alone. needed (sim.drinksNeeded): in dungeons alone, and
- * only in a tiered dungeon the account does not clear without them (raidsOf plays each dungeon without first: the
- * tool flips the game's switch before a run); none in the Chaos Dungeon.
+ * in a tiered dungeon only where the plan finds the clears with them cheaper than the clears without (raidsOf
+ * plays each dungeon both ways, raidOptions: the tool flips the game's switch before a run); none in the Chaos
+ * Dungeon.
  */
 export function drinkAlways(game, sim, potionId, { raidsOnly = false, needed = false } = {}) {
   const p = potionOf(game.G, potionId);
@@ -776,8 +777,10 @@ export function raidEats(game, sim) {
  * with none), `eat` ({ threshold, maxWaste }), `fed` ({ item: what a run uses up of the food, with the HP the host
  * ended short by owed in it: eaten before the next run, less the Food Saver's free bites }) and `cost`: the
  * seconds of a clear with the making of what its runs were fed, failed runs and all (Infinity where no run
- * clears)]. Potions as needed (drinkAlways' `needed`): the runs without them first, and with them where none of
- * those clears. The account's own setting is left as it was.
+ * clears)]. Potions as needed (drinkAlways' `needed`): the runs without them where one of those clears, and the
+ * runs with them beside them (a way each: one clear in twenty without is no reason to go without, and a dungeon
+ * cleared every time without can still be quicker and cheaper in food with them; `cost` leaves the potions'
+ * making out, the plan prices them by `spent`). The account's own setting is left as it was.
  */
 export function raidOptions(game, data, sim, raidId, { runs = 20, foods = raidFoods(game, sim), eats = raidEats(game, sim).slice(0, 1) } = {}) {
   const play = food => raidOdds(game, sim, raidId, { runs, stock: food ? { [food.id]: 1000 } : null, only: true });
@@ -786,11 +789,13 @@ export function raidOptions(game, data, sim, raidId, { runs = 20, foods = raidFo
     for (const eat of eats) {
       sim.autoEat = { ...own, hpThreshold: eat.threshold, maxWaste: eat.maxWaste };
       for (const food of foods.length ? foods : [null]) {
-        const dry = sim.drinksNeeded ? withoutRaidPotions(sim, () => play(food)) : null, o = dry && dry.cleared > 0 ? dry : play(food);
-        const fed = Object.fromEntries(Object.entries(o.used).filter(([item]) => sim.d.itemsData[item].healHP > 0));
-        if (food && o.short > 0) fed[food.id] = (fed[food.id] || 0) + o.short / food.heal * (1 - saver);
-        const making = food ? (fed[food.id] || 0) * food.seconds : 0;
-        out.push({ ...o, food: food ? food.id : null, eat, fed, cost: o.cleared > 0 ? (o.seconds + making) / o.cleared : Infinity });
+        const dry = sim.drinksNeeded ? withoutRaidPotions(sim, () => play(food)) : null;
+        for (const o of dry && dry.cleared > 0 ? [dry, play(food)] : [play(food)]) {
+          const fed = Object.fromEntries(Object.entries(o.used).filter(([item]) => sim.d.itemsData[item].healHP > 0));
+          if (food && o.short > 0) fed[food.id] = (fed[food.id] || 0) + o.short / food.heal * (1 - saver);
+          const making = food ? (fed[food.id] || 0) * food.seconds : 0;
+          out.push({ ...o, food: food ? food.id : null, eat, fed, cost: o.cleared > 0 ? (o.seconds + making) / o.cleared : Infinity });
+        }
       }
     }
   } finally { sim.autoEat = own; }
