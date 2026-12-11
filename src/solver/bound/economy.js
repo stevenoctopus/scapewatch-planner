@@ -77,14 +77,16 @@ export function solveEconomy({ resources, columns, needs }, { prices, active = n
     if (!a.size) throw new Error('economy: need ' + id + ' counts only things no column makes');
     rows.push({ a: [...a], op: '>=', b }); rowNeeds.push(id); rowKeys.push(key);
   }
-  // balances: a closed resource cannot be used more than is made or given
+  // balances: a closed resource cannot be used more than is made or given (one marked `exact` is used exactly as
+  // much as is made or given: what its makers make beside it is then not to be had without its users. One row with
+  // '=': two rows, "no more" and "no fewer", are each pushed a little by the solver and cannot both hold)
   const lazy = []; // (rows that may be left out: see `active`)
   for (const [res, list] of users) {
     if (!resources[res].closed) continue;
     const a = new Map();
     for (const [j, v] of makers.get(res) || []) a.set(j, (a.get(j) || 0) + v);
     for (const [j, v] of list) a.set(j, (a.get(j) || 0) - v);
-    const row = { a: [...a].filter(([, v]) => v !== 0), op: '>=', b: -free(res) };
+    const row = { a: [...a].filter(([, v]) => v !== 0), op: resources[res].exact ? '=' : '>=', b: -free(res) };
     if (active && !prices && resources[res].lazy && !active.has(res)) { lazy.push({ res, row }); continue; }
     rows.push(row); rowNeeds.push(null); rowKeys.push('bal:' + res);
   }

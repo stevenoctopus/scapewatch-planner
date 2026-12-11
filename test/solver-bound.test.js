@@ -300,6 +300,24 @@ test('a plan pays a kill\'s damage only to the attack skills of the style that d
   near(two.x.get('feed:slime:0'), 10);
   near(two.x.get('feed:slime:1'), 5);
   near(two.hours, (15 * 29.8 + 5 * 12) / 3600);
+  // a way's meal is the meal of a kill and no more (the meal's balance is exact): beside a quick
+  // mob fought with the dagger alone, 50 Sight XP is 5 kills of the slow mob with the bow, not the damage of 5
+  // quick dagger kills and five ranged meals that no kill ate (neither way eats anything, so a meal costs nothing)
+  const rat = { taskId: 'rat', level: 1, slayXp: 4, hp: 10 };
+  const pair = { slime: melee.slime, rat: { seconds: 100, taken: 0, food: {}, family: 'melee', ways: [{ seconds: 100, food: {}, family: 'melee' }, { seconds: 100, food: {}, family: 'range' }] } };
+  const tied = lowerBound({ ...own(pair, [cape('sight', 50)]), encounters: [slime, rat] });
+  near(tied.x.get('kill:rat'), 5);
+  near(tied.x.get('feed:rat:1'), 5);
+  near(tied.hours, 5 * 101.8 / 3600);
+  // many mobs fought both ways at once are still a programme the solver can stand on
+  const many = Array.from({ length: 80 }, (_, i) => ({ taskId: 'mob' + i, level: 1, slayXp: 4, hp: 10 }));
+  const each = Object.fromEntries(many.map(m => [m.taskId, pair.rat]));
+  const crowd = lowerBound({ ...own(each, [cape('sight', 50), cape('strike', 100)]), encounters: many });
+  near(crowd.hours, 15 * 101.8 / 3600);
+  // ways of one family that each eat: the kill's damage is that family's by the kill itself, its meals pay none
+  const eats = boundModel(own({ slime: { seconds: 28, taken: 10, food: { shrimp: 2 }, family: 'melee', ways: [{ seconds: 28, food: { shrimp: 2 }, family: 'melee' }, { seconds: 40, food: { shrimp: 1 }, family: 'melee' }] } }, [cape('strike', 100)])).columns;
+  assert.deepEqual(eats.filter(c => c.id.startsWith('feed:')).map(c => Object.keys(c.makes).filter(k => k.startsWith('style:'))), [[], []]);
+  assert.equal(eats.find(c => c.id === 'kill:slime').makes['style:melee'], 10);
   // ways of one family: the quickest that uses nothing is still the only one worth having
   const same = { slime: { seconds: 28, taken: 0, food: {}, family: 'melee', ways: [{ seconds: 28, food: {}, family: 'melee' }, { seconds: 40, food: {}, family: 'melee' }] } };
   assert.ok(!lowerBound(own(same, [cape('strike', 100)])).model.columns.some(c => c.id.startsWith('feed:')));

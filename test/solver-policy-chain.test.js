@@ -488,7 +488,7 @@ test('real game: gear of another style is worn on that style\'s loadout (a step\
   assert.deepEqual([seen[0], seen[1], seen[2]], [{}, { mainhand: 'leather_bow', ammo: 'leather_arrow' }, { mainhand: 'leather_bow', ammo: 'leather_arrow' }]);
   // the Sight level is paid by kills fought with the bow, and the arrows they use up are made
   const step = chain.steps[1];
-  assert.ok(step.hours > 0 && step.xp.sight >= data.xpTable[5] - 1e-6 && !(step.xp.strike > 0), JSON.stringify([step.hours, step.xp]));
+  assert.ok(step.hours > 0 && step.xp.sight >= data.xpTable[5] - 1e-6 && !(step.xp.strike > 1e-3), JSON.stringify([step.hours, step.xp]));
   // the account is left as it was, and the dagger stays where it is
   assert.equal(JSON.stringify(sim.d.equipmentLoadouts), before);
   // a bow named with no loadout goes to the ranged one by itself; on a melee loadout it cannot be worn

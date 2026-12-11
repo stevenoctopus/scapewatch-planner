@@ -251,3 +251,17 @@ test('a solve can begin from the answer of a solve before (`warm`, kept by the c
   // and back to fewer rows and columns
   near(solveEconomy(model(10), { warm }).hours, 15);
 });
+
+test('a resource whose balance is exact (`exact`) is made as much as it is used and no more: what its maker makes beside it cannot be had without its user', () => {
+  // a ticket is printed for nothing and gives a point; a ride takes a ticket and an hour. 5 points: with tickets
+  // merely "not used more than made", 5 tickets are printed and none ridden (0 h); an exact balance asks 5 rides
+  const economy = exact => ({
+    resources: { ticket: { closed: true, ...(exact ? { exact: true } : {}) }, point: closed },
+    columns: [{ id: 'print', hours: 0, makes: { ticket: 1, point: 1 } }, { id: 'ride', hours: 1, uses: { ticket: 1 } }],
+    needs: [{ id: 'prize', terms: [['point', 1]], atLeast: 5 }],
+  });
+  near(solveEconomy(economy(false)).hours, 0);
+  const r = solveEconomy(economy(true));
+  near(r.hours, 5);
+  near(r.x.get('ride'), 5);
+});

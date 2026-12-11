@@ -409,17 +409,21 @@ export function boundModel(input) {
     // A way that is the quickest and uses nothing is the only one worth having: the kill then asks no meal.
     // (a way fought in a style of its own, `family`: the damage of its kills is that family's, `style:<family>`, a
     // point for each point of damage, which a training column of the family asks beside the damage: the damage of a
-    // dagger's kills pays no Sight XP. Ways of several families are each worth having, so none of them is `free`)
+    // dagger's kills pays no Sight XP. Ways of several families are each worth having, so none of them is `free`:
+    // each meal then carries the damage of its family, so there are as many meals as kills and no more (the meal's
+    // balance is `exact`): meals no kill ate would pay a style its damage out of the kills of another. Ways of one
+    // family pay it by the kill itself)
     const feeds = own && own.ways && own.ways.length > 1 ? own.ways.map((w, i) => ({ i, more: Math.max(0, w.seconds - own.seconds) / HOUR, uses: { ...eaten(w), ...drunk(w) }, family: w.family })) : null;
     const mixed = !!feeds && new Set(feeds.map(w => w.family)).size > 1;
     const free = !!feeds && !mixed && feeds.some(w => !(w.more > 0) && !Object.keys(w.uses).length), fedBy = feeds && !free ? feeds : null;
-    const meal = fedBy ? declare('meal:' + m.taskId, { closed: true, sources: ['the ways its fight is fed'] }) : null;
+    const fed = !!fedBy && mixed;
+    const meal = fedBy ? declare('meal:' + m.taskId, { closed: true, ...(fed ? { exact: true } : {}), sources: ['the ways its fight is fed'] }) : null;
     const c = s.corruption || 0, fight = own ? own.seconds * (1 + c) : dmg ? (m.hp || 0) / dmg.perSecond : 0;
     const lost = !own || free ? {} : fedBy ? { [meal]: 1 + c } : { ...(own.food ? eaten(own, 1 + c) : { [hp]: own.taken * (1 + c) }), ...drunk(own, 1 + c) };
     const styled = family => (family && fight && damage ? styleOf(family) : null);
-    if (fedBy) for (const w of fedBy) columns.push({ id: 'feed:' + m.taskId + ':' + w.i, hours: w.more, makes: { [meal]: 1, [slot]: slotsPerHour * w.more, ...(styled(w.family) ? { [styled(w.family)]: m.hp / (1 + c) } : {}) }, uses: w.uses });
+    if (fedBy) for (const w of fedBy) columns.push({ id: 'feed:' + m.taskId + ':' + w.i, hours: w.more, makes: { [meal]: 1, [slot]: slotsPerHour * w.more, ...(fed && styled(w.family) ? { [styled(w.family)]: m.hp / (1 + c) } : {}) }, uses: w.uses });
     // (fought one way, or its ways all of one family: the kill's damage is that family's)
-    const family = own && !fedBy ? own.family || (feeds && feeds[0].family) : null;
+    const family = own && !fed ? own.family || (feeds && feeds[0].family) : null;
     const tasks = (1 + c) * counts / slaySize.min;
     // (the walk to the mob, own.walk seconds a task: a kill carries the share of the task it is)
     const walk = walkOf(own && own.walk, tasks);
