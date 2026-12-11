@@ -280,8 +280,9 @@ sale leaves one of the item and its gold counts the Coin Purses; the last charge
 level then, with no XP bonus; Trader's Charm flips one row a roll. Which item, side and modifier a row gets is the
 server's: by Steven's decision every item a row's type can hold, both sides and every modifier are alike
 (`barter.panelOdds`). How a price is rounded and what a piece of equipment or a potion is worth are not published
-(`barter.panelPrice`): the simulator rounds a buy up and a sale down, values equipment at 0.75 of its materials (seen
-on one account's panel) and does not trade potion rows.
+(`barter.panelPrice`): the simulator rounds a buy up and a sale down and does not trade potion rows. A piece of
+equipment is valued at 0.75 of its materials: Steven's ruling of 2026-12-11 (`barter.panelGear`; seen on one row of
+one account's panel, the price itself is the server's).
 
 Quests are in (`quests.js`; `sim.beginQuest`, `sim.claimQuest`, `sim.questLog`): a quest begins when the game
 would allow it (levels, total level, earlier quests, unlocks, five active at most); its steps are done in order by
@@ -1504,9 +1505,9 @@ way of trading all its charges, and the gold of those trades is the plan's: 'sel
 with the highest price a unit (value x modifier), and 'sell:resource', the same among the resource rows alone.
 Both can be played whatever is rolled; a panel with no such row is left, and pays nothing. panelSales works the
 means of one panel out from the rules as read (rows drawn apart, every item of a row's type alike, either side
-alike, the modifier even over its range: barter.panelOdds, ASSUMED by Steven's ruling; prices by barter.panelPrice,
-of which the value of a piece of equipment, 0.75 of its materials, is seen on one row of one account and
-UNKNOWN beyond it): the chance a row of each value is the highest, by the other rows' chances of staying below
+alike, the modifier even over its range: barter.panelOdds, ASSUMED by Steven's ruling; prices by barter.panelPrice
+and barter.panelGear: the value of a piece of equipment, 0.75 of its materials, is Steven's ruling of 2026-12-11,
+seen on one row of one account): the chance a row of each value is the highest, by the other rows' chances of staying below
 it, the modifier at 240 points of its range (within 0.2% of 2 million sampled panels). A piece of equipment sold
 is crafted to be sold (no time), so a way takes its materials and pays the craft's bare XP. An ESTIMATE all
 through. Readings: a panel at Barter 99 with all pool skills at 99 pays 1.41M gold sold to its best row (97.7%

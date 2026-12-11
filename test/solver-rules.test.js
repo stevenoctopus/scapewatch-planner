@@ -347,3 +347,16 @@ test('Steven\'s rulings of 10 December: a wipe keeps the Delve XP of its damage;
   assert.match(lucky.source, /22 cooldowns/);
   assert.equal(lucky.plan, undefined);
 });
+
+test('what a piece of equipment is worth on a Barter panel is Steven\'s ruling: 0.75 of its recipe\'s materials, and the plan reads that share', async () => {
+  const r = registered('barter.panelGear');
+  assert.equal(r.status, 'steven');
+  assert.deepEqual(r.value, { share: 0.75 });
+  assert.match(r.rule, /0\.75/);
+  const { PLAN } = await import('../src/solver/sim/readings.js');
+  assert.equal(PLAN['barter.panelPrice'].gearShare, r.value.share);
+  // how a price is rounded, and potion rows, stay open
+  const open = registered('barter.panelPrice');
+  assert.equal(open.status, 'unknown');
+  assert.doesNotMatch(open.plan, /equipment/);
+});

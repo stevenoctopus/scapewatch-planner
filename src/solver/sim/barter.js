@@ -106,7 +106,7 @@ export function panelItems(world, levelOf) {
 }
 
 /**
- * The value a panel row's price starts from (rule barter.panelPrice): the item's own value; for a piece of
+ * The value a panel row's price starts from (rules barter.panelPrice, barter.panelGear): the item's own value; for a piece of
  * equipment, which has none, the reading's share of the value of its recipe's materials; null where neither is
  * known (the potions).
  */

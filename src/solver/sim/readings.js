@@ -48,7 +48,7 @@ export const PLAN = {
   'barter.stallItems': 'even', // a stall sells the raws and processed items of its skills up to one tier above it, all alike
   'queue.writ': { lucky: false, discovered: 'stood at' }, // a written task is never Lucky; a place is discovered once the account has stood at it
   'barter.panelOdds': 'even', // a panel row holds any item its type can hold, buys or sells, at any modifier of its range, all alike
-  'barter.panelPrice': { buy: 'up', sell: 'down', gearShare: 0.75 }, // a buy rounds up, a sale down; a piece of equipment is valued at 0.75 of its recipe's materials
+  'barter.panelPrice': { buy: 'up', sell: 'down', gearShare: 0.75 }, // a buy rounds up, a sale down; a piece of equipment is valued at 0.75 of its recipe's materials (gearShare: rule barter.panelGear, Steven's ruling)
   'quest.visitStep': 'task', // a quest's visit step is done by a finished task at its node, or by its bank ('arrival': by standing there)
   'quest.raidStep': 'cleared', // a quest's Fortress step asks for its wave cleared; a dungeon step for a completed run
   'lamp.use': 'own level',   // lamps of one request all pay at the level before it; the Massive Lamp pays each other skill by its own level
