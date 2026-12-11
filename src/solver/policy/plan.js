@@ -456,20 +456,22 @@ function walksOf(game, sim, rates, fights, { order = true, nodes: asked = null, 
   // the nearest of the rows next (nearestShare): the routes, not the trips to the bank, are shorter by its share
   const share = shareOf();
   const out = { activity: {}, mobs: {}, order: share, nodes: set, quantity: sizes, size: {}, small: {}, smallMobs: {}, written: {} };
-  // the Master's Writ, where it is owned: an activity the account has the level for can be written at any place
-  // of it the account has stood at (sim/queue.js writable; rule queue.writ as the plan reads it), sized by the
-  // writ's own quantity lever. `written`: { key: [{ lever, size, walk }] } with the lever at its top and at its
-  // bottom, each a task of the middle of that lever's sizes, at the place with the shortest way: the mean route
-  // there from where tasks leave the account (not shortened by the choice among rows: the row is given) and that
-  // size's trips to the bank
+  // the Master's Writ, where it is owned: an activity the account has the level for can be written at a place of
+  // it that is discovered (sim/queue.js writable; rule queue.writ as the plan reads it: a place the account has
+  // stood at), sized by the writ's own quantity lever. A place not stood at yet is no dearer: the account walks
+  // there when a task is done, writes the task of a queued row for where it stands, and plays it with no way left
+  // to go, which is the walk a task written for that place has anyhow. So every place of the activity counts.
+  // `written`: { key: [{ lever, size, walk }] } with the lever at its top and at its bottom, each a task of the
+  // middle of that lever's sizes, at the place with the shortest way: the mean route there from where tasks leave
+  // the account (not shortened by the choice among rows: the row is given) and that size's trips to the bank
   if (sim.queue.toolsOwned && sim.queue.toolsOwned().includes('writ')) {
     const G = game.G;
     for (const w of sim.queue.writable()) {
       const a = sim.log.world.activities.get(w.activity);
-      if (!w.nodes.length || !rates.activity[w.activity]) continue;
+      if (!(a.nodes && a.nodes.length) || !rates.activity[w.activity]) continue;
       out.written[w.activity] = [G.LEVER_MAX, a.kind === 'processing' ? G.PROCESSING_LEVER_MIN : G.LEVER_MIN].map(lever => {
         const trips = tripsOf(w.activity, lever);
-        return { lever, size: middle(w.activity, lever), walk: Math.min(...w.nodes.map(n => mean(n) + trips * bankTrip(n))) / speed };
+        return { lever, size: middle(w.activity, lever), walk: Math.min(...a.nodes.map(n => mean(n) + trips * bankTrip(n))) / speed };
       });
     }
   }

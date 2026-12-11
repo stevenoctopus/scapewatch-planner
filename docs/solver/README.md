@@ -1590,13 +1590,18 @@ THE MASTER'S WRIT IN A PLAN (model.js `write:`, `slot:writ`, rules.writsPerDay /
 `written`). The writ replaces the picked task of a queued row by a skilling task of the player's choice, once a
 day; a plan had counted it as nothing. Now, where the account owns it and the plan counts the queue: a writ comes
 by the day (every column makes a 24th of one by its hour; today's is at hand, not in a step of a chain), and each
-activity the account has the level for, at a place it has stood at (sim.seen; rule queue.writ as the plan reads
-it: unknown which places the game counts as discovered), has columns `write:<key>` (the writ's lever at its top)
+activity the account has the level for, at any of its places, has columns `write:<key>` (the writ's lever at its top)
 and `write:<key>~1` (at its bottom): the activity's own actions, ending tasks of the middle size of that lever's
-range, each task with the walk to the nearest such place (its route and the bank trips of that size, not
+range, each task with the walk to the nearest place (its route and the bank trips of that size, not
 shortened by the choice among rows), taking a row as any task does but NO option of its activity, and a writ. A
-written task is never Lucky and takes no other tool. Readings (ESTIMATES; frozen plans of all that is left, with
-the queue, panels by the highest price, an account that has stood everywhere): all 99 in Starfallen 47,191 to
+written task is never Lucky and takes no other tool. A PLACE NOT STOOD AT YET: the writ writes only for a
+discovered place (rule queue.writ, unknown which places the game counts; the plan reads: stood at, sim.seen), and
+a plan first counted only those, so along a chain (which does not move sim.seen) the writ wrote nothing. But such
+a place is no dearer: when a task is done the account walks there (sim.walk; standing at a place discovers it
+under any reading of the fog), writes a queued row for where it stands, and plays it with no way left to go: the
+walk the written task has anyhow. So every place counts, whatever the account has seen; whoever plays the plan
+has to make that walk before writing. Readings (ESTIMATES; frozen plans of all that is left, with
+the queue, panels by the highest price): all 99 in Starfallen 47,191 to
 46,662 h (1,945 tasks written, one a day: whale and stinger fishing, Starfallen ore and bars); all 50 in Titanium
 354,479 to 342,609 h (14,276 written: lobster cooked and fished, 0.83 h saved a writ: the rows that offer them
 are rare and every other row is a task of something else). Not in it: the Bounty Seal or the Lucky Stamp on the

@@ -1405,7 +1405,7 @@ test('real game: an account that owns Trader\'s Charm flips a row of every panel
   assert.ok(way.traded > 0.98 && way.traded <= 1, way.id + ' ' + way.traded); // (a few panels are worth no trade at those prices, flipped or not)
 });
 
-test('real game: an account that owns the Master\'s Writ writes a task a day: each activity it has the level for, at a place it has stood at, can be written at the writ\'s own size (its lever up or down) with the walk to the nearest such place; the plan has a writ a day and today\'s at hand', { skip }, () => {
+test('real game: an account that owns the Master\'s Writ writes a task a day: each activity it has the level for can be written at the writ\'s own size (its lever up or down) with the walk to its nearest place, stood at before or not (the walk there comes first, and is the task\'s own); the plan has a writ a day and today\'s at hand', { skip }, () => {
   const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), G = g.G;
   const key = 'fish/raw_shrimp', a = sim.log.world.activities.get(key);
   const read = (over = {}) => planInput(g, data, sim, { inputs: true, ...over });
@@ -1413,24 +1413,28 @@ test('real game: an account that owns the Master\'s Writ writes a task a day: ea
   const none = read();
   assert.deepEqual([none.input.rules.writsPerDay || 0, none.input.rules.writsAtHand || 0, none.rates.activity[key].written], [0, 0, undefined]);
   sim.book.owned.add(sim.log.entries.find(e => e.id.endsWith('/masters_writ')).id);
-  // owned, but the account has stood at none of the activity's places: a writ a day, nothing of shrimp to write
+  // owned: a writ a day and today's at hand (not in a step of a chain: today's was at hand once)
   const far = read();
-  assert.deepEqual([far.input.rules.writsPerDay, far.input.rules.writsAtHand, far.rates.activity[key].written], [1, 1, undefined]);
-  assert.equal(read({ now: true, only: [], spent: true }).input.rules.writsAtHand, 0); // (a step of a chain: today's was at hand once)
-  // having stood at two of its places: written at the lever's top and bottom, each a task of the middle size of
-  // the lever's range, with the walk to the nearer place (the way there and the trips to the bank of that size)
-  for (const n of a.nodes.slice(0, 2)) sim.seen.add(n);
-  sim.touch();
-  const w = read().rates.activity[key].written;
+  assert.deepEqual([far.input.rules.writsPerDay, far.input.rules.writsAtHand], [1, 1]);
+  assert.equal(read({ now: true, only: [], spent: true }).input.rules.writsAtHand, 0);
+  // the account has stood at none of the activity's places. It walks to the nearest and writes the task there: the
+  // walk a task written for that place would have had. So: written at the lever's top and bottom, each a task of
+  // the middle size of the lever's range, with the way to the nearest place and the trips to the bank of that size
+  assert.ok(!a.nodes.some(n => sim.seen.has(n)));
+  const w = far.rates.activity[key].written;
   const middle = lever => { const r = sim.queue.sizeRange(key, lever); return (r.min + r.max) / 2; };
   assert.deepEqual(w.map(x => [x.lever, x.size]), [[G.LEVER_MAX, middle(G.LEVER_MAX)], [G.LEVER_MIN, middle(G.LEVER_MIN)]]);
   assert.ok(w[0].size > w[1].size && w[0].walk >= w[1].walk && w[1].walk > 0, JSON.stringify(w));
-  sim.seen.delete(a.nodes[1]); sim.touch();
-  const one = read().rates.activity[key].written;
-  assert.ok(one[0].walk >= w[0].walk - 1e-9, one[0].walk + ' against ' + w[0].walk); // (one place fewer to choose from: no nearer)
+  // having stood at them changes nothing
+  for (const n of a.nodes) sim.seen.add(n);
+  sim.touch();
+  assert.deepEqual(read().rates.activity[key].written, w);
+  // an activity above the account's level is not written
+  const high = [...sim.log.world.activities].find(([, x]) => x.nodes && x.nodes.length && x.level > sim.account.skills[x.skill].level);
+  assert.equal(far.rates.activity[high[0]] && far.rates.activity[high[0]].written, undefined);
   // the plan's model has the written task, and a plan with it is no longer than one without
   const cols = boundModel(read().input).columns.filter(c => c.id.startsWith('write:')).map(c => c.id);
-  assert.deepEqual(cols, ['write:' + key, 'write:' + key + '~1']);
+  assert.ok(cols.includes('write:' + key) && cols.includes('write:' + key + '~1') && !cols.some(id => id.startsWith('write:' + high[0])), cols.join());
   const withWrit = planOf(g, data, sim, { inputs: true, trades: 'sell' });
   sim.book.owned.delete(sim.log.entries.find(e => e.id.endsWith('/masters_writ')).id);
   const without = planOf(g, data, sim, { inputs: true, trades: 'sell' });
