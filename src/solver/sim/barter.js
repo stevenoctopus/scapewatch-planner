@@ -205,3 +205,89 @@ export function panelSales({ G, world, levelOf, notes, readings, rows = 'any' })
   }
   return out;
 }
+
+/**
+ * What one panel pays, on average, when all its charges go to the row worth the most a unit at prices given, and
+ * to none where no row is worth more than `least` a unit (rules barter.panelOdds and barter.panelPrice as read;
+ * exact but for the modifier, taken at STEPS points of its range). gold: what a coin is worth (earn: a coin of a
+ * sale, where that is more: the Coin Purses add to a sale's gold); give(item): what a
+ * unit costs to give (null: never sold); take(item): what a unit is worth to have (null: never bought), all in one
+ * measure (a plan's hours). A sale at modifier m is worth value x m x gold - give, a buy take - value x m x gold
+ * (the choice goes by the price before rounding; the gold counted is the rounded price). Rows of equal worth: the
+ * higher sale, the cheaper buy. rows: 'any', or one type of row alone.
+ * Returns { charges, traded (the share of panels traded: those are used up), earned and paid (gold), sold and
+ * bought: { item: units } }, the means of one panel.
+ */
+export function panelTrades({ G, world, levelOf, notes, readings, gold, earn = gold, give, take, least = 0, rows = 'any' }) {
+  const level = levelOf('barter'), items = panelItems(world, levelOf);
+  const types = new Map();
+  G.BARTER_PANEL_SLOT_TYPES.forEach((type, index) => {
+    if (level < G.BARTER_PANEL_UNLOCK_LEVELS[index] || !items[type].length || (rows !== 'any' && type !== rows)) return;
+    (types.get(type) || types.set(type, { open: 0, size: items[type].length, classes: [] }).get(type)).open++;
+  });
+  const out = { charges: types.size ? G.barterPanelCharges(level) : 0, traded: 0, earned: 0, paid: 0, sold: {}, bought: {} };
+  if (!types.size) return out;
+  // a class: an item on a side, worth a + b x m a unit over its side's range of m
+  const sides = { sell: range(G, 'sell', notes), buy: range(G, 'buy', notes) };
+  let scale = 0;
+  for (const [type, t] of types) {
+    for (const id of items[type]) {
+      const v = panelValue(world, id, readings);
+      if (!(v > 0)) continue;
+      const cost = give(id), worth = take(id);
+      if (cost !== null && cost !== undefined) t.classes.push({ id, side: 'sell', a: -cost, b: v * earn, lo: sides.sell[0], hi: sides.sell[1] });
+      if (worth !== null && worth !== undefined) t.classes.push({ id, side: 'buy', a: worth, b: -v * gold, lo: sides.buy[0], hi: sides.buy[1] });
+    }
+    for (const c of t.classes) scale = Math.max(scale, Math.abs(c.a + c.b * c.lo), Math.abs(c.a + c.b * c.hi));
+  }
+  if (!(scale > 0)) return out;
+  // (a class whose worth hardly moves with its price, as where gold is worth nothing, is given the slightest
+  // slope the right way: rows of equal worth are then told apart, and none is counted twice or not at all)
+  const slight = 1e-9 * scale;
+  for (const t of types.values()) {
+    for (const c of t.classes) {
+      c.real = c.b; // (what it is worth goes by its own line: the slope given tells rows apart and no more)
+      if (Math.abs(c.b) * (c.hi - c.lo) < slight) c.b = (c.side === 'sell' ? 1 : -1) * slight / (c.hi - c.lo);
+      const ends = [c.a + c.b * c.lo, c.a + c.b * c.hi];
+      c.min = Math.min(...ends); c.max = Math.max(...ends);
+    }
+    // above(s): how many of the type's classes are worth s or more, each by the share of its range that is. A
+    // class is all above s (below its least worth), not at all (above its most), or in between by a line in s:
+    // sums kept over the classes in the order of their least and of their most worth. Narrow classes (a line too
+    // steep to sum up without losing its digits) are looked at one by one where s falls inside them.
+    const wide = t.classes.filter(c => c.max - c.min >= 1e-6 * scale), narrow = t.classes.filter(c => c.max - c.min < 1e-6 * scale).sort((x, y) => x.min - y.min);
+    const sums = (list, key) => { const sorted = [...list].sort((x, y) => x[key] - y[key]), at = sorted.map(c => c[key]), top = [0], inv = [0]; for (const c of sorted) { const w = c.max - c.min; top.push(top.at(-1) + c.max / w); inv.push(inv.at(-1) + 1 / w); } return { at, top, inv }; };
+    const byMin = sums(wide, 'min'), byMax = sums(wide, 'max'), narrowMin = narrow.map(c => c.min);
+    // (count(list, s, strict): how many of the sorted numbers are below s; with `strict` false, at s or below)
+    const count = (list, s, strict) => { let lo = 0, hi = list.length; while (lo < hi) { const mid = (lo + hi) >> 1; if (strict ? list[mid] < s : list[mid] <= s) lo = mid + 1; else hi = mid; } return lo; };
+    t.above = s => {
+      const i = count(byMin.at, s, true), j = count(byMax.at, s, false);
+      let n = (wide.length - i) + (byMin.top[i] - s * byMin.inv[i]) - (byMax.top[j] - s * byMax.inv[j]);
+      const k = count(narrowMin, s, true);
+      n += narrow.length - k;
+      for (let q = k - 1; q >= 0 && narrow[q].min > s - 1e-6 * scale; q--) if (narrow[q].max > s) n += (narrow[q].max - s) / (narrow[q].max - narrow[q].min);
+      return n;
+    };
+  }
+  // below(t, s): the chance that one row of type t is worth less than s (either side of each item alike)
+  const below = (t, s) => 1 - t.above(s) / (2 * t.size);
+  for (const t of types.values()) {
+    for (const c of t.classes) {
+      let wins = 0, coins = 0;
+      for (let k = 0; k < STEPS; k++) {
+        const m = c.lo + (k + 0.5) / STEPS * (c.hi - c.lo), s = c.a + c.b * m;
+        if (!(c.a + c.real * m > least)) continue;
+        let w = 1;
+        for (const u of types.values()) w *= below(u, s) ** (u === t ? u.open - 1 : u.open);
+        wins += w; coins += w * priced(world, c.id, c.side, m, readings);
+      }
+      if (!(wins > 0)) continue;
+      const each = t.open / (2 * t.size) / STEPS; // (this item on this side, on one of the type's rows)
+      const units = c.side === 'sell' ? out.sold : out.bought;
+      units[c.id] = (units[c.id] || 0) + out.charges * each * wins;
+      out[c.side === 'sell' ? 'earned' : 'paid'] += out.charges * each * coins;
+      out.traded += each * wins;
+    }
+  }
+  return out;
+}

@@ -65,7 +65,7 @@ import { heldOf } from './held.js';
 import { crafting, scrapping, finishing } from '../sim/craft.js';
 import { gatesOf as worldGates } from '../entries/world.js';
 import { plunderGold, withPurses, coinPurses, almsXp } from '../sim/gold.js';
-import { panelSales, panelTierCap, PANEL_POOLS } from '../sim/barter.js';
+import { panelSales, panelTrades, panelItems, panelTierCap, PANEL_POOLS } from '../sim/barter.js';
 import { leverCost, leverRange } from '../sim/levers.js';
 
 const bests = new WeakMap(); // game → its best-ever figures (they do not change while the game's files do not)
@@ -912,30 +912,143 @@ const waysKept = new WeakMap(); // game → Map(what a panel's rows hang on → 
  * which takes no time, rule craft.instant), xp: { skill: the bare XP of those crafts } }. Not in it: a buy to use
  * up a panel with no sell row, Trader's Charm, and the one piece of a kind that a sale leaves.
  */
-function panelWays(game, sim, readings) {
+function panelWays(game, sim, readings, kinds = true) {
   const { G } = game, d = sim.d, world = sim.log.world, levelOf = skill => (sim.account.skills[skill] ? sim.account.skills[skill].level : 1);
   const notes = Object.values((d.unlocks && d.unlocks.notes) || {}).filter(Boolean).length, purses = coinPurses(d);
   const key = JSON.stringify([levelOf('barter'), PANEL_POOLS.map(p => panelTierCap(Math.min(...p.caps.map(levelOf)))), notes, purses, readings === PLAN ? 0 : readings]);
-  const kept = waysKept.get(game) || waysKept.set(game, new Map()).get(game);
-  if (kept.has(key)) return kept.get(key);
-  const ways = [];
-  for (const [id, rows] of [['sell', 'any'], ['sell:resource', 'resource']]) {
-    const sales = panelSales({ G, world, levelOf, notes, readings, rows }), uses = {}, xp = {};
-    if (!(sales.traded > 0)) continue;
+  const states = waysKept.get(game) || waysKept.set(game, new Map()).get(game);
+  const kept = states.get(key) || states.set(key, new Map()).get(key);
+  // what is sold as the plan has it: a piece of equipment as the materials of its recipe and the craft's bare XP
+  const given = sold => {
+    const uses = {}, xp = {};
     let crafted = false;
-    for (const [item, n] of Object.entries(sales.sold)) {
+    for (const [item, n] of Object.entries(sold)) {
       const recipe = world.items[item].type === 'equipment' ? world.recipes[item] : null;
       if (!recipe) { uses[item] = (uses[item] || 0) + n; continue; }
       crafted = true;
       for (const m of recipe.materials) uses[m.itemId] = (uses[m.itemId] || 0) + n * m.qty;
       xp[recipe.skill] = (xp[recipe.skill] || 0) + n * recipe.xpPerCraft;
     }
-    if (id === 'sell:resource' && ways.length && !ways[0].crafted) continue; // (no equipment row yet: the same way twice)
-    ways.push({ id, traded: sales.traded, gold: withPurses(d, G, sales.gold), uses, xp, crafted });
+    return { uses, xp, crafted };
+  };
+  if (!kept.has('sell')) {
+    const ways = [];
+    for (const [id, rows] of [['sell', 'any'], ['sell:resource', 'resource']]) {
+      const sales = panelSales({ G, world, levelOf, notes, readings, rows });
+      if (!(sales.traded > 0)) continue;
+      const { uses, xp, crafted } = given(sales.sold);
+      if (id === 'sell:resource' && ways.length && !ways[0].crafted) continue; // (no equipment row yet: the same way twice)
+      ways.push({ id, traded: sales.traded, gold: withPurses(d, G, sales.gold), uses, xp, crafted });
+    }
+    for (const w of ways) delete w.crafted;
+    kept.set('sell', ways);
   }
-  for (const w of ways) delete w.crafted;
-  kept.set(key, ways);
+  const ways = [...kept.get('sell')];
+  if (kinds === 'sell') return ways;
+  // the ways by the prices of plans before (panelPriced): each at this account's panel
+  for (const p of pricesKept.get(game) || []) {
+    if (!kept.has(p.id)) {
+      const t = panelTrades({ G, world, levelOf, notes, readings, gold: p.gold, earn: p.earn, give: id => p.give[id], take: id => p.take[id], least: p.least });
+      const { uses, xp } = given(t.sold);
+      kept.set(p.id, t.traded > 0 ? { id: 'by:' + p.id, traded: t.traded, gold: withPurses(d, G, t.earned), paid: t.paid, uses, makes: t.bought, xp } : null);
+    }
+    if (kept.get(p.id)) ways.push(kept.get(p.id));
+  }
   return ways;
+}
+
+// the prices panels are traded by (panelPriced), kept by the game: [{ id, gold, earn, least, give: { item: hours },
+// take: { item: hours }, used }], at most PRICED of them (the one longest out of a plan's answer goes first)
+const pricesKept = new WeakMap();
+const PRICED = 24;
+let pricedClock = 0;
+/**
+ * A way more of trading panels, by the prices of `plan` (a solved plan of the account of `sim`: planOf's result, or
+ * { x, model, worth, rates }): all charges to the row worth the most a unit (sim/barter.js panelTrades), where
+ *   a coin is worth what gold is in the plan (a coin earned, with the Coin Purses' share);
+ *   a unit sold costs what the item is worth there, and where the plan makes none of it and holds none to spare,
+ *     the least any way of making it would cost at the plan's prices (its price there says nothing then); a piece
+ *     of equipment, crafted to be sold, its materials less the worth of the craft's XP;
+ *   a unit bought is worth what the item is in the plan;
+ *   a panel is traded also at a loss a unit that the XP of a panel used up makes good.
+ * Where that way is worth more than `gain` hours a panel at those prices (beyond the credits it takes), its prices
+ * are kept for the game (every plan after has the way, at its own account's panel: currentRates) and the way's id
+ * is returned; null where no such way is worth it, the plan has no panel that trades, or `plan` is none of all
+ * that is left. The ways before stay: a plan mixes them, and any mix can be played (each panel by one way).
+ */
+export function panelPriced(game, sim, plan, { readings = PLAN, gain = 1e-3, steady = 0.8 } = {}) {
+  const panel = plan.rates && plan.rates.panel, res = plan.model.resources, credit = 'credit:panel';
+  if (!panel || !panel.ways || !res.gold || !res[credit] || !plan.model.columns.some(c => c.id.startsWith('panel:'))) return null;
+  const { G } = game, d = sim.d, world = sim.log.world, w = plan.worth, levelOf = skill => (sim.account.skills[skill] ? sim.account.skills[skill].level : 1);
+  const list = pricesKept.get(game) || pricesKept.set(game, []).get(game);
+  for (const p of list) if (plan.x.get('panel:by:' + p.id) > 0) p.used = ++pricedClock;
+  const made = r => (res[r] ? w({ makes: { [r]: 1 } }) : 0);
+  // what the answer leaves of each thing, and the least a unit more would cost by any column that makes it
+  const left = new Map(), least = new Map();
+  for (const [r, def] of Object.entries(res)) left.set(r, def.free || 0);
+  for (const c of plan.model.columns) {
+    const n = plan.x.get(c.id) || 0;
+    if (n > 0) { for (const [r, q] of Object.entries(c.makes || {})) left.set(r, left.get(r) + n * q); for (const [r, q] of Object.entries(c.uses || {})) left.set(r, left.get(r) - n * q); }
+    const short = c.hours - w(c);
+    for (const [r, q] of Object.entries(c.makes || {})) if (q > 0 && r.startsWith('item:')) least.set(r, Math.min(least.has(r) ? least.get(r) : Infinity, short / q));
+  }
+  const costOf = id => {
+    const r = 'item:' + id;
+    if (!res[r]) return null;
+    if (left.get(r) > 1e-6) return made(r); // (some to spare)
+    return least.has(r) ? made(r) + Math.max(0, least.get(r)) : null;
+  };
+  const gold = made('gold'), earn = gold * (1 + G.COIN_PURSE_GOLD_BONUS_PER * coinPurses(d));
+  const xpWorth = (skill, n) => n * (made('xp:' + skill) + made('xp:any'));
+  const items = panelItems(world, levelOf), give = {}, take = {};
+  for (const id of [...items.resource, ...items.equipment]) {
+    const recipe = world.items[id].type === 'equipment' ? world.recipes[id] : null;
+    const cost = recipe ? recipe.materials.reduce((t, m) => { const c = costOf(m.itemId); return t === null || c === null ? null : t + m.qty * c; }, 0) : costOf(id);
+    if (cost !== null) give[id] = recipe ? cost - xpWorth(recipe.skill, recipe.xpPerCraft) : cost;
+    if (made('item:' + id) > 0) take[id] = made('item:' + id);
+  }
+  const notes = Object.values((d.unlocks && d.unlocks.notes) || {}).filter(Boolean).length, charges = G.barterPanelCharges(levelOf('barter')), used = xpWorth(panel.skill, panel.xp);
+  const own = { gold, earn, give, take, least: charges > 0 ? -used / charges : 0 };
+  // the prices a way is made by: first the plan's own drawn towards the prices of the way before (`steady`: a
+  // plan's prices jump from round to round, and ways made by each in turn come to rest slowly), then its own alone
+  const mix = (x, y) => (x === undefined ? y : y === undefined ? x : steady * x + (1 - steady) * y);
+  const maps = (x, y) => Object.fromEntries([...new Set([...Object.keys(x), ...Object.keys(y)])].map(k => [k, mix(x[k], y[k])]));
+  const centre = list.centre;
+  const tries = centre && steady > 0 ? [{ gold: mix(centre.gold, gold), earn: mix(centre.earn, earn), least: mix(centre.least, own.least), give: maps(centre.give, give), take: maps(centre.take, take) }, own] : [own];
+  for (const prices of tries) {
+    list.centre = prices;
+    const t = panelTrades({ G, world, levelOf, notes, readings, gold: prices.gold, earn: prices.earn, give: id => prices.give[id], take: id => prices.take[id], least: prices.least });
+    if (!(t.traded > 0)) continue;
+    // what the way is worth at the plan's own prices, beyond the credits it takes
+    let value = withPurses(d, G, t.earned) * gold - t.paid * gold + t.traded * used - panel.cost * made(credit);
+    for (const [id, n] of Object.entries(t.sold)) value -= n * (give[id] !== undefined ? give[id] : prices.give[id]);
+    for (const [id, n] of Object.entries(t.bought)) value += n * (take[id] || 0);
+    if (!(value > gain)) continue;
+    const id = String(list.reduce((top, p) => Math.max(top, +p.id), 0) + 1);
+    list.push({ id, ...prices, used: ++pricedClock });
+    if (list.length > PRICED) list.splice(list.indexOf(list.reduce((old, p) => (p.used < old.used ? p : old))), 1);
+    return 'by:' + id;
+  }
+  return null;
+}
+
+/**
+ * `once` (a solve of a plan of all that is left: it gives { hours, x, model, worth, rates }), and again for every
+ * way of trading panels its prices add (panelPriced), until none is added, two more in a row bring less than a
+ * hundred-thousandth of the hours, or ROUNDS are made: the last answer. (The ways come to rest slowly: measured at
+ * all 99, 45,698 h by the highest price, 44,270 after 15 rounds, 44,216 after 50 and no less after. A plan asked
+ * for again goes on from the ways kept.)
+ */
+const ROUNDS = 40;
+export function panelRounds(game, sim, once, { readings = PLAN } = {}) {
+  let r = once();
+  for (let i = 0, idle = 0; i < ROUNDS && idle < 2; i++) {
+    if (!panelPriced(game, sim, r, { readings })) break;
+    const next = once();
+    idle = next.hours < r.hours * (1 - 1e-5) ? 0 : idle + 1;
+    r = next;
+  }
+  return r;
 }
 
 /**
@@ -1021,7 +1134,7 @@ export function currentRates(game, data, sim, readings = PLAN, { walk = true, or
     const penny = !!(d.unlocks && d.unlocks.barterCharms && d.unlocks.barterCharms.barters_penny);
     rates.panel = best.panel && barter >= opens && G.barterPanelXp ? { skill: 'barter', steps, xp: G.barterPanelXp(barter, steps), cost: G.BARTER_REROLL_COST,
       creditsPerTask: G.BARTER_REROLL_CREDIT_PER_BARTER_TASK + G.BARTER_REROLL_CREDIT_PER_TASK, creditsPerSlayTask: penny ? G.BARTER_PENNY_SLAY_CREDIT : 0 } : null;
-    if (rates.panel && trades && sim.log.world && sim.log.world.items) { const ways = panelWays(game, sim, readings); if (ways.length) rates.panel.ways = ways; }
+    if (rates.panel && trades && sim.log.world && sim.log.world.items) { const ways = panelWays(game, sim, readings, trades); if (ways.length) rates.panel.ways = ways; }
   }
   // the walk to each task and its bank trips (walksOf), and the Vigor XP of a second walked, in place of the XP
   // by the hour for the share of the time walked so far
@@ -1054,12 +1167,14 @@ export function currentRates(game, data, sim, readings = PLAN, { walk = true, or
  * that way. `inputs`: as in planInput (what processing takes is counted). `walk` false: no walk to a task is counted.
  */
 export function planOf(game, data, sim, { readings = PLAN, only = null, inputs = false, firsts = planDefaults.firsts, reach = null, had = null, walk = true, queue = planDefaults.queue, levers = planDefaults.levers, grown = false, credits = null, order = planDefaults.order, nodes = planDefaults.nodes, small = planDefaults.small, trades = planDefaults.trades } = {}) {
-  const solve = (more, tasks = null) => {
+  const once = (more, tasks) => {
     const { rates, input } = planInput(game, data, sim, { readings, only, inputs, firsts, reach, had, walk, queue, levers, credits: more, order, nodes: tasks, small, trades });
     const r = lowerBound(input, { active: planRows(game), warm: only ? null : planWarm(game) });
     if (only) for (const id of only) if (!r.entries.covered.includes(id)) throw new Error('plan: ' + id + ' cannot be had as the account is now');
     return { ...r, rates, worth: worth(r.model, r.rowPrices) };
   };
+  // (`trades` true: panels are traded by the plan's own prices too, a way added for each until none is worth more)
+  const solve = (more, tasks = null) => (trades === true && inputs && !only ? panelRounds(game, sim, () => once(more, tasks), { readings }) : once(more, tasks));
   const first = solve(credits);
   if (!grown || !queue || !levers) return first;
   const more = grownCredits(game, first.model.columns, first.x, credits);

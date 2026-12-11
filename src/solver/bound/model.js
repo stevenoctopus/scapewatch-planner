@@ -214,7 +214,8 @@ export function boundModel(input) {
   const panel = rules.panel, credit = panel && declare('credit:panel', { closed: true, free: gifts.panelCredits || 0, sources: ['finished tasks of the panel\'s skill', 'finished slay tasks'] });
   // (`ways`, where the plan counts what things take and keeps gold: the ways a panel is used up by its trades, each
   // { id, traded (the share of panels sold out, which pay the panel's XP), gold, uses: { item: n }, xp: { skill: XP
-  // of what is crafted to be sold } }, all the means of one panel. Without them a panel pays its XP for nothing.)
+  // of what is crafted to be sold }, paid?: the gold of what it buys, makes?: { item: n } what it buys }, all the
+  // means of one panel. Without them a panel pays its XP for nothing.)
   const trades = panel && panel.ways && gold && best.inputs ? panel.ways : null;
   if (panel && !trades) columns.push({ id: 'panel', hours: 0, uses: { [credit]: panel.cost }, makes: xpMakes(panel.skill, 1, panel.xp) });
 
@@ -236,6 +237,9 @@ export function boundModel(input) {
   for (const w of trades || []) {
     const uses = { [credit]: panel.cost }, makes = xpMakes(panel.skill, 1, panel.xp * w.traded, { [gold]: w.gold });
     for (const [id, n] of Object.entries(w.uses || {})) uses[itemRes(id)] = n;
+    // (a way that buys: `paid`, the gold of its buys, and `makes`: { item: n }, what they bring)
+    if (w.paid > 0) uses[gold] = w.paid;
+    for (const [id, n] of Object.entries(w.makes || {})) makes[itemRes(id)] = (makes[itemRes(id)] || 0) + n;
     for (const [skill, n] of Object.entries(w.xp || {})) xpMakes(skill, 1, n, makes);
     columns.push({ id: 'panel:' + w.id, hours: 0, uses, makes });
   }

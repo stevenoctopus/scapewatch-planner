@@ -126,6 +126,15 @@ export function solveEconomy({ resources, columns, needs }, { prices, active = n
     lp = solveLP(problem, { ...(every ? { every } : {}), warm: named() }); solves++; pivots += lp.pivots || 0;
     if (lp.status === 'optimal') { kept.basis = names(lp.basis); kept.keys = new Set(rowKeys); }
     if (lp.status !== 'optimal') throw new Error('economy: the programme is ' + lp.status + ' (a need that the columns cannot meet, or a column that makes time)');
+    // the answer and its proof go together: `hours` is what the prices prove. Where they prove far less than the
+    // answer costs (the prices came out wrong, or the answer is not the cheapest), it is solved once more from
+    // nothing, and what is still not proven is a fault of the solver, not an answer (lp.js orElse)
+    const unproven = a => a.value - a.bound > 1e-4 * Math.max(1, Math.abs(a.value));
+    if (unproven(lp)) {
+      lp = solveLP(problem, every ? { every } : {}); solves++; pivots += lp.pivots || 0;
+      if (lp.status !== 'optimal' || unproven(lp)) throw Object.assign(new Error('economy: the answer is not proven (it costs ' + lp.value + ', the prices prove ' + lp.bound + ')'), { fault: true });
+      kept.basis = names(lp.basis); kept.keys = new Set(rowKeys);
+    }
     // the rows left out that this answer breaks come in, and it is solved again; an answer that breaks none of
     // them is the answer of the whole programme (it is allowed there, and no answer of the whole is cheaper)
     const broken = lazy.filter(({ res, row }) => {

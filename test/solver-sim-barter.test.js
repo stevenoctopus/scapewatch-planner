@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { newSim } from '../src/solver/sim/play.js';
-import { stallAction, stallItems, panelItems, rollPanel, charmRow, panelSales } from '../src/solver/sim/barter.js';
+import { stallAction, stallItems, panelItems, rollPanel, charmRow, panelSales, panelTrades } from '../src/solver/sim/barter.js';
 import { PLAN } from '../src/solver/sim/readings.js';
 
 const seq = (...us) => { let i = 0; return () => us[i++ % us.length]; };
@@ -280,4 +280,48 @@ test('what a panel pays when all its charges go to the sell row with the highest
   near(sales(1, { notes: 5 }).gold, 5 * 0.5 * 84.5);
   // below the level of the first row there is no panel
   assert.deepEqual(sales(0), { charges: 0, traded: 0, gold: 0, sold: {} });
+});
+
+test('what a panel pays when all its charges go to the row worth the most a unit at prices given (panelTrades): a sale is worth its gold less what the item costs to give, a buy what the item is worth less its gold; no trade that is worth nothing', () => {
+  const world = { items: { raw_a: { type: 'raw', skill: 'fish', tier: 0, value: 100 }, gem: { type: 'gem', tier: 0, value: 50 }, sword: { type: 'equipment', tier: 0 } },
+    recipes: { sword: { skill: 'smith', materials: [{ itemId: 'gem', qty: 20 }], xpPerCraft: 40 } } };
+  const near = (a, b, eps = 0.005) => assert.ok(Math.abs(a - b) <= eps * Math.max(1, Math.abs(b)), a + ' is not ' + b);
+  const trades = (level, over = {}) => panelTrades({ G, world, levelOf: () => level, notes: 0, readings: PLAN, gold: 1, give: () => 0, take: () => null, ...over });
+  // gold alone, nothing bought: the sell row with the highest price, as panelSales has it
+  const plain = trades(2), sales = panelSales({ G, world, levelOf: () => 2, notes: 0, readings: PLAN });
+  assert.equal(plain.charges, 10);
+  near(plain.traded, sales.traded, 1e-9); near(plain.earned, sales.gold, 1e-9); near(plain.sold.sword, sales.sold.sword, 1e-9); near(plain.sold.raw_a, sales.sold.raw_a, 1e-9);
+  assert.deepEqual([plain.paid, plain.bought], [0, {}]);
+  // (a potion beside the sword has no known price: its rows are never traded, either side)
+  const brewed = trades(2, { world: { ...world, items: { ...world.items, tonic: { type: 'potion', skill: 'brew', tier: 0 } } }, take: () => 1e6 });
+  near(brewed.sold.sword, 2.5 * 0.5, 0.02); assert.deepEqual([brewed.sold.tonic, brewed.bought.tonic], [undefined, undefined]);
+  // a sword that costs 700 to give is worth selling above 700 gold only (m > 0.9333: 27.8% of its sell rows, a
+  // margin of 0 to 125), and then beats raw_a (a margin of 50 to 110) in 36% of the panels that sell both
+  const dear = trades(2, { give: id => (id === 'sword' ? 700 : 0) });
+  near(dear.traded, 0.475 + 0.0944444);
+  near(dear.sold.raw_a, 4.75); near(dear.sold.sword, 0.944444);
+  near(dear.earned, 5 * (0.861111 * 79.5 + 0.138889 * 53.28) + 1.388889 * (0.5 * 762.0 + 0.5 * 287.52));
+  // an item that cannot be given (null) is never sold
+  assert.equal(trades(2, { give: id => (id === 'sword' ? null : 0) }).sold.sword, undefined);
+  // buying: raw_a worth 200 to have is bought on every buy row (90 to 150 gold, rounded up: 120.5 on average);
+  // worth 130, on the two thirds of them that ask less
+  const buy = trades(1, { give: () => null, take: () => 200 });
+  near(buy.traded, 0.5); near(buy.bought.raw_a, 2.5); near(buy.paid, 2.5 * 120.5);
+  assert.deepEqual([buy.earned, buy.sold], [0, {}]);
+  const some = trades(1, { give: () => null, take: () => 130 });
+  near(some.traded, 1 / 3); near(some.bought.raw_a, 5 / 3); near(some.paid, 5 / 3 * 110.5);
+  // two resource rows, raw_a free to give and worth 200 to have: a sale (50 to 110) and a buy (200 less 90 to
+  // 150) are worth the same, so the better of two such rows: 90 on average, half the time a sale
+  const both = trades(3, { rows: 'resource', take: () => 200 });
+  near(both.traded, 1); near(both.sold.raw_a, 7.5); near(both.bought.raw_a, 7.5);
+  near(both.earned, 7.5 * 89.5); near(both.paid, 7.5 * 110.5);
+  // `least`: the worth of a unit below which nothing is traded. raw_a costs 100 to give: sold above 100 gold (a
+  // sixth of its sell rows); with a panel worth using up at a loss of 50 a unit, on every sell row
+  near(trades(1, { give: () => 100 }).traded, 0.5 / 6);
+  near(trades(1, { give: () => 100, least: -50 }).traded, 0.5);
+  // gold worth nothing: a buy is worth what the item is, whatever it costs; nothing is sold
+  const free = trades(3, { rows: 'resource', gold: 0, take: () => 3 });
+  near(free.traded, 0.75); near(free.bought.raw_a, 15 * 0.75); assert.deepEqual(free.sold, {});
+  // below the level of the first row there is no panel
+  assert.deepEqual(trades(0), { charges: 0, traded: 0, earned: 0, paid: 0, sold: {}, bought: {} });
 });

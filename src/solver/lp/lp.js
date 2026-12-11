@@ -24,6 +24,7 @@ const EPS = 1e-9;      // a reduced cost or pivot smaller than this is zero
 const STALL = 40;      // degenerate pivots in a row before Bland's rule takes over
 const PIVOT = 1e-7;    // a pivot should be at least this share of the largest entry of its column
 const NUDGE = 1e-9;    // the push on a scaled right-hand side that breaks ties between bases (see below)
+const SMALL = 1e-10;   // an entry this share of the largest of its row or column, or less, does not count for their scale
 const AGAIN = 12;      // how often a solve that lost its accuracy is taken up again from the corner it reached
 const EVERY = 200;     // pivots between two rebuilds of the table
 
@@ -79,15 +80,20 @@ function attempt(problem, every, warm) {
   // scale: rows and columns in turn by the geometric mean of their largest and smallest |coefficient|, a few times
   // over, so that the entries a pivot may land on are all of the order of 1 (the right-hand sides are not: an XP
   // need of 400M against a few thousand XP an action stays a large number, which the simplex does not mind)
+  // An entry far below the largest of its row or column (SMALL: round-off, as a way that trades 1e-15 of a thing)
+  // is no measure of either: counted as the smallest, it blew its row up until a price of the order of the costs
+  // was "zero" in the scaled table and the solve stopped at a corner that was not the cheapest.
   const rowScale = new Float64Array(m).fill(1), colScale = new Float64Array(n).fill(1);
   for (let pass = 0; pass < 4; pass++) {
     problem.rows.forEach((r, i) => {
       let lo = Infinity, hi = 0;
-      for (const [j, v] of r.a) { const a = Math.abs(v) * colScale[j]; if (a > 0) { lo = Math.min(lo, a); hi = Math.max(hi, a); } }
+      for (const [j, v] of r.a) hi = Math.max(hi, Math.abs(v) * colScale[j]);
+      for (const [j, v] of r.a) { const a = Math.abs(v) * colScale[j]; if (a >= SMALL * hi && a > 0) lo = Math.min(lo, a); }
       if (hi > 0) rowScale[i] = 1 / Math.sqrt(lo * hi);
     });
     const lo = new Float64Array(n).fill(Infinity), hi = new Float64Array(n).fill(0);
-    problem.rows.forEach((r, i) => { for (const [j, v] of r.a) { const a = Math.abs(v) * rowScale[i]; if (a > 0) { lo[j] = Math.min(lo[j], a); hi[j] = Math.max(hi[j], a); } } });
+    problem.rows.forEach((r, i) => { for (const [j, v] of r.a) hi[j] = Math.max(hi[j], Math.abs(v) * rowScale[i]); });
+    problem.rows.forEach((r, i) => { for (const [j, v] of r.a) { const a = Math.abs(v) * rowScale[i]; if (a >= SMALL * hi[j] && a > 0) lo[j] = Math.min(lo[j], a); } });
     for (let j = 0; j < n; j++) if (hi[j] > 0) colScale[j] = 1 / Math.sqrt(lo[j] * hi[j]);
   }
   // tableau columns: n structural, m surplus/slack (one per inequality row; unused for =), m unit columns (the
@@ -377,7 +383,7 @@ function attempt(problem, every, warm) {
  * Columns without a limit must fit outright. A zero-cost column (an instant conversion) cannot be scaled to fit, so
  * its overrun is first moved onto the price of a row it draws on (raising the price of a >= row where the column's
  * coefficient is negative lowers the column's priced value, and any such price is still a valid one); the columns
- * that feed that row then have to fit in turn. If a zero-cost column has no such row, nothing is proven (-Infinity).
+ * that feed that row then have to fit in turn, so a row that no zero-cost column feeds is taken where there is one. If a zero-cost column has no such row, nothing is proven (-Infinity).
  * Then the prices are scaled down by one factor until every column with a positive cost fits, which keeps the
  * zero-cost ones fitting. `excess` is the largest overrun found before any of this (0 for exact prices); the
  * returned y is the final one, and `bound` is computed from it.
@@ -404,7 +410,14 @@ export function checkBound(problem, yIn) {
   for (let j = 0; j < n; j++) if (!(problem.cost[j] > 0) && limit(j) === null) free.push(j);
   if (free.some(j => priced[j] > problem.cost[j])) {
     const draws = new Map(free.map(j => [j, []]));
-    problem.rows.forEach((r, i) => { for (const [j, v] of r.a) if (draws.has(j) && (v < 0 ? r.op !== '<=' : v > 0 && r.op !== '>=')) draws.get(j).push([i, v]); });
+    // (fed[i]: whether a move of row i's price up, and down, raises the priced value of some zero-cost column)
+    const fed = problem.rows.map(() => [false, false]);
+    problem.rows.forEach((r, i) => { for (const [j, v] of r.a) if (draws.has(j)) { if (v < 0 ? r.op !== '<=' : v > 0 && r.op !== '>=') draws.get(j).push([i, v]); if (v !== 0) fed[i][v > 0 ? 0 : 1] = true; } });
+    // the row a column's overrun goes to: one whose move puts no other zero-cost column over where there is one
+    // (columns that take no time can feed one another in a ring, a buy and a sale of the same thing: an overrun
+    // passed round such a ring grows each time), and of those the one the column draws on most
+    const calm = ([i, v]) => !fed[i][v < 0 ? 0 : 1];
+    const better = (a, b) => (calm(b) !== calm(a) ? calm(b) : Math.abs(b[1]) > Math.abs(a[1]));
     for (let pass = 0, moved = true; moved; pass++) {
       if (pass > 1000) return { bound: -Infinity, y, excess };
       moved = false;
@@ -413,7 +426,7 @@ export function checkBound(problem, yIn) {
         if (over <= 0) continue;
         const rows = draws.get(j);
         if (!rows.length) return { bound: -Infinity, y, excess };
-        const [i, v] = rows.reduce((a, b) => (Math.abs(b[1]) > Math.abs(a[1]) ? b : a));
+        const [i, v] = rows.reduce((a, b) => (better(a, b) ? b : a));
         const step = -(over / v) * (1 + 1e-9) - Math.sign(v) * Number.MIN_VALUE;
         y[i] += step; by += step * problem.rows[i].b;
         for (const [k, a] of problem.rows[i].a) priced[k] += step * a;

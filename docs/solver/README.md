@@ -1515,13 +1515,61 @@ that is left, no queue: all 99 in Starfallen 51,416 h to 45,698 h (Plunder 10,03
 pay 268M of the 324M gold given to Alms); with the resource rows alone 47,037 h, with equipment at half the
 value read 46,981 h, so three quarters of the gain do not hang on the unknown value. All 50 in Titanium 296,771 h
 to 296,797 h (its panels pay too little to be traded, and their XP is no longer free); a new account the same.
-Not in it: buying to use up a panel with no sell row, Trader's Charm, choosing the row by what its items cost
-the plan and not by gold alone, the one piece of a kind a sale leaves, and the Barter level a panel was rolled at.
+Not in it: Trader's Charm, the one piece of a kind a sale leaves, and the Barter level a panel was rolled at
+(buying, and the row chosen by what its items cost the plan: see PANELS TRADED BY THE PLAN'S OWN PRICES).
 A step of a chain (a plan of what is had now) sells panels too, where it counts what things take: the ways are the
 account's own. (It had no panel at first, so a step that costs gold made it the slow way while the plan around it
 sold panels.) The builder's tests run without the queue, where a plan has its tasks, and so its panels and their
 gold, for nothing: there the Chaos body gains 41 hours less than its step costs (5 hours more before the sales);
 with the queue, as a route is built, it gains 1,655 h of 28,176 (an estimate), and its test runs with the queue.
+PANELS TRADED BY THE PLAN'S OWN PRICES (sim/barter.js panelTrades; plan.js panelPriced, panelRounds, option
+`trades`: true, 'sell', false; model.js a way's `paid` and `makes`). Steven asked (2026-12-11) whether buying on the
+panel is worth it. Measured at the prices of the all-99 plan: at most 75 h of 47,191, and no piece of gear is
+worth its price. What the measure showed beside it is far bigger: 'sell' takes the row with the highest PRICE, and
+most of that gold is what the items sold cost the plan to make (a panel's 1.41M gold is worth 21 h there, its items
+20.3 h). So a panel's charges now go to the row worth the most a unit AT THE PLAN'S PRICES: a sale its gold less
+what the item costs to give, a buy what the item is worth less its gold, and nothing where no row is worth it.
+panelTrades works such a choice out exactly as panelSales does the highest price (each row's worth a line in its
+modifier; the chance that every other row is worth less from sums kept over the classes in order; the modifier at
+240 points; hand-worked cases in its test). No one such way is the best: the prices move as the plan uses a way
+(the XP that comes with the making runs out, gold gets cheaper). So the plan is solved in ROUNDS (planOf with
+`trades` true and `inputs`, not `only`): solve, make the way of the answer's prices, add it as a column, solve
+again; a mix of ways is a plan that can be played (each panel by one way). The prices a way is made by:
+  gold: its worth in the plan (a coin earned, with the Coin Purses' share);
+  a unit given: the item's worth, and where the plan makes none and has none to spare (its price there says
+    nothing), that plus the least any column that makes it falls short of its cost; a piece of equipment, crafted
+    to be sold, its materials less the worth of the craft's XP;
+  a unit bought: the item's worth; and a panel is traded at a loss a unit that its XP makes good.
+The plan's prices jump from round to round and ways made by each in turn come to rest slowly, so a way is first
+made by the prices drawn four fifths towards those of the way before, then by the plan's own. A way is kept (its
+prices, for the game: 24 of them, the one longest out of an answer goes first) when it is worth more than a
+thousandth of an hour a panel beyond its credits; the rounds end when none is, when two in a row bring less than
+a hundred-thousandth of the hours, or after 40. Every later plan has the ways kept, at its own account's panel; a
+step of a chain and the plan after it (chain.js) take them as they are and make none, so a candidate and the plan
+it is measured against have the same ways. Readings (ESTIMATES; frozen plans of all that is left, with the queue):
+all 99 in Starfallen 47,191 h by the highest price, 45,733 h (679 panels earn 325M and pay 17M: stingers, mantas
+and lobsters bought); without the queue 45,698 h to 44,270 after 15 rounds and 44,216 after 50, no less after.
+All 50 in Titanium 354,479 to 353,950 h (2,663 panels where there was 1: lobster, squid and octopus bought, 11,000
+each). All 25 in Iron 3,789,603 to 3,762,531 h (230,000 panels, 76M gold paid: crab, ore, essence). A plan's first
+solve of a game takes 15 to 40 rounds of 1 to 2 s; asked again, 2 or 3. Not in it: Trader's Charm; the one piece
+of a kind a sale leaves; a row's charges split over two rows (never better at fixed prices).
+THE PROOF ON ZERO-COST COLUMNS THAT FEED ONE ANOTHER (lp.js checkBound; economy.js `unproven`). FAULT found with
+the ways above, 2026-12-11: a plan came out at 96,038 h whose answer cost 354,057 h. A way that buys a thing and a
+way that sells it are zero-cost columns in a ring (the thing, gold); checkBound moved an overrun of 1e-15 on one
+onto the row it draws on most, which put the other over by a little more, and so round the ring a thousand times:
+prices 3 times too high, scaled down to 27%. Now the overrun goes to a row that no zero-cost column feeds where
+the column draws on one (here: the credits, made by tasks), and the bound is the value again (kept programme
+solver/lp-proof-ring-1.json). And an answer whose prices prove less than 99.99% of what it costs is solved once
+more from nothing; still unproven, it is a fault of the solver and stops the search that asked.
+A ROUND-OFF COEFFICIENT AND THE SCALE (lp.js SMALL). FAULT found by that stop the same day, in a step's plan of
+82 rows: "it costs 1,262.1, the prices prove 1,191.5". One panel way sold 1.6e-15 tin ore a panel. The rows and
+columns are scaled by the geometric mean of their largest and smallest entry, so that entry blew the tin ore row
+up 20 million times, and a price of -0.0028 h on it was "zero" in the scaled table: the answer was the cheapest,
+but its prices were no proof of it (on small programmes made by trial the same thing left answers that were not
+the cheapest: 20 h for what is free). Now an entry of 1e-10 of the largest of its row or column, or less, does not
+count for their scale (tests in solver-lp: four small programmes, and the kept one, solver/lp-tiny-coefficient-1.json).
+Not done: checkBound cannot mend an overrun of a zero-cost column that uses nothing (it would have to lower a
+price, not raise one); no column of a plan is like that.
 A SOLVE THAT LOSES ITS ACCURACY IS TAKEN UP AGAIN (lp.js solveLP, result `again`; orElse, faulted; economy.js). FAULT
 found 2026-12-11 on the step plan of the Chaos body: one of its programmes (708 rows, 1,848 columns, kept with the
 project's data as solver/lp-lost-accuracy-1.json) came to a corner where a row stood a little below nothing,

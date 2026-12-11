@@ -247,3 +247,57 @@ test('an answer that is none ("cannot be had") is told from a fault of the solve
   assert.throws(() => orElse(() => { throw faulted(new Error('chain: x cannot be had (' + fault.message + ')'), fault); }, () => Infinity), /chain: x cannot be had/);
   assert.equal(orElse(() => { throw faulted(new Error('chain: y'), new Error('economy: the programme is infeasible')); }, () => Infinity), Infinity);
 });
+
+test('prices a hair off on columns that take no time and feed one another (a buy and a sale of the same thing) are mended on a row no such column feeds: the proof stays where it was', () => {
+  // gold 1,000 is owed. An hour of work makes 1 gold; an hour of tasks 2 credits. A buy takes 10 credits and 90
+  // gold for 100 things, a sale 10 credits and 100 things for 110 gold: 20 gold a round of 20 credits (10 hours),
+  // so 2 gold an hour by trade: 50 rounds, 500 hours. Gold, a credit and a thing are each worth half an hour.
+  //             work task buy   sale
+  const problem = { cost: [1, 1, 0, 0], rows: [
+    row([1, 0, -90, 110], '>=', 1000), // gold
+    row([0, 2, -10, -10], '>=', 0),    // credits
+    row([0, 0, 100, -100], '>=', 0),   // things
+  ] };
+  const r = solveLP(problem);
+  near(r.value, 500); near(r.bound, 500);
+  assert.deepEqual(r.y.map(v => Math.round(v * 1e6) / 1e6), [0.5, 0.5, 0.5]);
+  // the price of a thing a hair too high: the buy is worth a hair more than nothing
+  const y = [...r.y]; y[2] += 1e-13;
+  const proof = checkBound(problem, y);
+  assert.ok(proof.bound > 500 * (1 - 1e-9) && proof.bound <= 500 * (1 + 1e-9), 'bound ' + proof.bound);
+});
+
+// (a programme of a real plan with panel ways that buy and sell the same things, kept with the project's data)
+const RING = join(process.env.SW_SOLVER_DATA || '/mnt/project-files/data/solver', 'lp-proof-ring-1.json');
+test('real plan: with ways that buy and sell the same things (zero-cost columns in a ring), the prices of the answer still prove it: the bound is the value, from a basis given and from nothing', { skip: existsSync(RING) ? false : 'no ' + RING }, () => {
+  const kept = JSON.parse(readFileSync(RING, 'utf8')), problem = { cost: kept.cost, rows: kept.rows };
+  const warm = solveLP(problem, { warm: kept.warm });
+  assert.equal(warm.status, 'optimal');
+  near(warm.bound, warm.value, 1e-8); // (the bound was 27% of the value: an overrun of 1e-15 passed round the ring a thousand times)
+});
+
+test('a coefficient that is round-off (1e-15 beside ones of the order of 1) does not set the scale of its row or column: the answer is that of the programme without it, and proven', () => {
+  // (each was found by trial: with the row scaled by its smallest entry, a price of the order of the costs was
+  // "zero" in the scaled table, and the solve stopped at a corner that is not the cheapest)
+  const cases = [
+    // 20 hours for nothing: column 1 alone gives the 10 asked, for free
+    { cost: [2, 0, 2], rows: [{ a: [[1, 1]], op: '>=', b: 10 }, { a: [[1, 1], [2, -1], [0, -1e-15]], op: '>=', b: 0 }, { a: [[0, 1], [1, 1], [2, 1]], op: '>=', b: 0 }], value: 0 },
+    { cost: [3, 2, 0], rows: [{ a: [[0, 1]], op: '>=', b: 10 }, { a: [[1, 2], [2, 1], [0, -1e-15]], op: '>=', b: 0 }], value: 30 },
+    { cost: [2, 3, 1, 2, 3], rows: [{ a: [[0, 1], [4, 1]], op: '>=', b: 10 }, { a: [[1, 2], [2, 2], [0, -1e-15]], op: '>=', b: 0 }], value: 20 },
+    { cost: [3, 1, 3, 3], rows: [{ a: [[1, 1]], op: '>=', b: 10 }, { a: [[0, -1], [2, 2], [3, 2], [1, 1e-15]], op: '>=', b: 0 }], value: 10 },
+  ];
+  for (const c of cases) {
+    const r = solveLP({ cost: c.cost, rows: c.rows });
+    assert.equal(r.status, 'optimal');
+    near(r.value, c.value, 1e-6);
+    assert.ok(r.bound <= r.value + 1e-9 && r.bound > c.value - 1e-6, 'bound ' + r.bound + ' for ' + c.value);
+  }
+});
+
+// (a step's programme of a real plan, kept with the project's data: one panel way sold 1.6e-15 tin ore a panel)
+const TINY = join(process.env.SW_SOLVER_DATA || '/mnt/project-files/data/solver', 'lp-tiny-coefficient-1.json');
+test('real plan: a way that trades next to nothing of a thing (a coefficient of 1e-15) leaves the answer the cheapest and proven', { skip: existsSync(TINY) ? false : 'no ' + TINY }, () => {
+  const kept = JSON.parse(readFileSync(TINY, 'utf8')), r = solveLP({ cost: kept.cost, rows: kept.rows });
+  assert.equal(r.status, 'optimal');
+  near(r.bound, r.value, 1e-8); // (the bound was 94.4% of the value: a price of -0.0028 h on the tin ore row was "zero" in the scaled table)
+});

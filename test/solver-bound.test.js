@@ -1000,6 +1000,11 @@ test('a panel used up by its trades (rules.panel.ways, in a plan that counts wha
   const r = lowerBound(plan({ entries: [cape('alms', 9000)] }));
   near(r.hours, 71.25 * 2 / 3600);
   near(r.x.get('panel:sell'), 1.75); near(r.x.get('panel:sell:resource'), 0.25);
+  // a way that buys too: the gold it pays is taken, what it brings is a thing at hand (`paid`, `makes`)
+  const bought = plan(); bought.rules.panel = { ...panel, ways: [{ id: 'by:1', traded: 0.9, gold: 2000, paid: 300, uses: { star_ore: 10 }, makes: { star_bar: 4 }, xp: {} }] };
+  const by = boundModel(bought).columns.find(c => c.id === 'panel:by:1');
+  assert.deepEqual(by.uses, { 'credit:panel': 10, 'item:star_ore': 10, gold: 300 });
+  assert.deepEqual([by.makes.gold, by.makes['item:star_bar'], by.makes['xp:barter']], [2000, 4, 900]);
   // a plan that keeps no gold or does not count what things take has the panel's XP alone, as the floor does
   const floor = plan(); delete floor.best.inputs;
   assert.ok(boundModel(floor).columns.some(c => c.id === 'panel') && !boundModel(floor).columns.some(c => c.id.startsWith('panel:')));

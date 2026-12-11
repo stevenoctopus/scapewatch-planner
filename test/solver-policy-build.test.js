@@ -15,6 +15,10 @@ import { game, logData, logMissing } from './solver/game.js';
 // gains is the same with it, and a plan with the queue takes three to four times as long to solve. The queue in a
 // plan and in a step of a chain is tested in solver-policy-plan and solver-policy-chain.
 planDefaults.queue = false;
+// And with panels traded by the highest price alone: the ways by a plan's own prices (panelPriced) take rounds of
+// solves for every plan of all that is left, which made this file three times as long. They are tested in
+// solver-policy-plan.
+planDefaults.trades = 'sell';
 
 const skip = logMissing() || false;
 const near = (a, b, eps = 1e-6) => assert.ok(Math.abs(a - b) <= eps * Math.max(1, Math.abs(b)), a + ' is not ' + b);

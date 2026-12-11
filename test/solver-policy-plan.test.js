@@ -3,6 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fightFood, fightOptions, fightOf, pickFight, raidFoods, raidOptions, raidsOf, raidEats } from '../src/solver/policy/plan.js';
+import { panelPriced } from '../src/solver/policy/plan.js';
 import { currentRates, activityRates, planOf, planInput, planner, drinkAlways, fightsOf, fortressOf, fortressFigures, chaosOf, chaosFigures, heldReach, taskWalk, optionShares, rowChance, leverFocus, planRows, tasksBySkill, nearestShare, nodeFocus, pipFocus, nodeCredits, smallLevers, BEATEN, farHours } from '../src/solver/policy/plan.js';
 import { lowerBound } from '../src/solver/bound/model.js';
 import { boundModel } from '../src/solver/bound/model.js';
@@ -1329,7 +1330,8 @@ test('real game: a plan uses a Barter panel up by its trades: sold to its best s
   for (const k of Object.keys(skills)) sim.account.addXp(k, data.xpTable[Math.min(99, g.G.maxLevelFor(k))] - skills[k].xp);
   for (const piece of ['dagger', 'shield', 'helmet', 'platebody', 'platelegs', 'gloves', 'belt']) { sim.items.set('starfallen_' + piece, 1); sim.equip(sim.loadout, 'starfallen_' + piece); }
   Object.assign(sim.vitals, { hp: sim.d.getEffectiveMaxHP(), spirit: sim.d.getEffectiveMaxSpirit() }); sim.touch();
-  const plan = planOf(g, data, sim, { inputs: true, queue: false }), ways = plan.rates.panel.ways, [sell, resource] = ways;
+  // (`trades: 'sell'`: by the highest price alone; the ways by a plan's own prices are the test after this one)
+  const plan = planOf(g, data, sim, { inputs: true, queue: false, trades: 'sell' }), ways = plan.rates.panel.ways, [sell, resource] = ways;
   assert.deepEqual(ways.map(w => w.id), ['sell', 'sell:resource']);
   // (all six rows at Barter 99: a sell row of a known price in 97.7% of the panels, among the three resource rows in 7 of 8)
   assert.ok(Math.abs(sell.traded - 0.977) < 0.002 && Math.abs(resource.traded - 0.875) < 1e-4, sell.traded + ' ' + resource.traded);
@@ -1348,6 +1350,36 @@ test('real game: a plan uses a Barter panel up by its trades: sold to its best s
   // what is planned to be had now (`now`: a step of a chain) sells panels too, where it counts what things take:
   // the ways are the account's own. Where it does not, a panel would pay its XP for nothing, and there is none.
   const step = { now: true, only: [], crafts: [], quests: [], spent: true };
-  assert.deepEqual(boundModel(planInput(g, data, sim, { ...step, inputs: true }).input).columns.filter(c => c.id.startsWith('panel')).map(c => c.id), ['panel:sell', 'panel:sell:resource']);
+  assert.deepEqual(boundModel(planInput(g, data, sim, { ...step, inputs: true, trades: 'sell' }).input).columns.filter(c => c.id.startsWith('panel')).map(c => c.id), ['panel:sell', 'panel:sell:resource']);
   assert.equal(planInput(g, data, sim, step).input.rules.panel, null);
+});
+
+test('real game: a plan trades its panels by its own prices (panelPriced): all charges to the row worth the most a unit at what gold and things are worth to the plan, buys included; such ways are added until none is worth more, and the plan is shorter than by the highest price alone', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), skills = sim.account.skills;
+  for (const k of Object.keys(skills)) sim.account.addXp(k, data.xpTable[Math.min(99, g.G.maxLevelFor(k))] - skills[k].xp);
+  for (const piece of ['dagger', 'shield', 'helmet', 'platebody', 'platelegs', 'gloves', 'belt']) { sim.items.set('starfallen_' + piece, 1); sim.equip(sim.loadout, 'starfallen_' + piece); }
+  Object.assign(sim.vitals, { hp: sim.d.getEffectiveMaxHP(), spirit: sim.d.getEffectiveMaxSpirit() }); sim.touch();
+  // by the highest price alone (`trades: 'sell'`): the two ways of before
+  const plain = planOf(g, data, sim, { inputs: true, queue: false, trades: 'sell' });
+  assert.deepEqual(plain.rates.panel.ways.map(w => w.id), ['sell', 'sell:resource']);
+  // its prices make a way more, kept for the game: the next plan has it as a column
+  const first = panelPriced(g, sim, plain);
+  // (its number goes on from the ways the game holds already: a test before may have left some)
+  assert.match(first, /^by:\d+$/);
+  const kept = planInput(g, data, sim, { inputs: true, queue: false });
+  const way = kept.rates.panel.ways.find(w => first === w.id), col = boundModel(kept.input).columns.find(c => c.id === 'panel:' + first);
+  assert.ok(way.traded > 0.5 && way.traded <= 1 && way.gold > 1e5 && way.paid > 0 && Object.keys(way.makes).length > 0, JSON.stringify([way.traded, way.gold, way.paid]));
+  assert.ok(col.uses.gold === way.paid && col.makes.gold === way.gold && Object.keys(col.makes).some(k => k.startsWith('item:')));
+  // a step of a chain (`now`) has the ways kept too, and makes none itself
+  assert.ok(boundModel(planInput(g, data, sim, { now: true, only: [], crafts: [], quests: [], spent: true, inputs: true }).input).columns.some(c => c.id === 'panel:' + first));
+  // a plan adds such ways until they bring no more (planOf, `trades` true), plays them, and is shorter (an
+  // estimate: 2% and more at all 99)
+  const plan = planOf(g, data, sim, { inputs: true, queue: false }), priced = plan.rates.panel.ways.filter(w => w.id.startsWith('by:'));
+  assert.ok(priced.length >= 5 && plan.rates.panel.ways[0].id === 'sell', plan.rates.panel.ways.map(w => w.id).join(' '));
+  assert.ok(priced.some(w => plan.x.get('panel:' + w.id) > 1), 'none played');
+  assert.ok(plan.hours < plain.hours * 0.98, plan.hours + ' against ' + plain.hours);
+  // asked again, the plan goes on from the ways kept: no longer, and within half a hundredth (the ways come to
+  // rest slowly, and where the rounds stop hangs on the prices of each round: 0.12% between two runs seen)
+  const again = planOf(g, data, sim, { inputs: true, queue: false });
+  assert.ok(again.hours <= plan.hours * (1 + 1e-9) && again.hours > plan.hours * 0.995, again.hours + ' against ' + plan.hours);
 });
