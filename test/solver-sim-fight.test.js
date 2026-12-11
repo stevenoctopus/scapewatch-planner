@@ -248,6 +248,23 @@ test('fightOdds(): the mean of many lives of a mob, rolled from a source of its 
   assert.ok(weak.killed > 0.1 && weak.killed < 0.9, 'killed ' + weak.killed);
 });
 
+test('fightOdds(): every strike is rolled on luck of its own, by its life, its side and its number: a player whose strike takes one roll more meets the same luck at every strike, and so does the mob', () => {
+  let source = () => 0.99;
+  const g = { G: { SPIRIT_DRAIN_PER_HIT_TAKEN: 0, SPIRIT_DRAIN_PER_ATTACK: 0 }, rollWith(f) { const was = source; source = f; return was; } };
+  // the first roll of each strike, as each side meets it; `extra`: the player's strike rolls once more (as a special's extra strike does)
+  const sheet = (log, extra) => ({ player: { interval: 4, strike: () => { const u = source(); log.player.push(u); if (extra) source(); return u < 0.5 ? 2 : 0; } },
+    mob: { interval: 3, hp: 6, strike: () => { log.mob.push(source()); return 1; } }, maxHp: 1000, maxSpirit: 5 });
+  const plain = { player: [], mob: [] }, twice = { player: [], mob: [] };
+  const a = fightOdds(g, sheet(plain, false), { lives: 50, seed: 3 }), b = fightOdds(g, sheet(twice, true), { lives: 50, seed: 3 });
+  assert.deepEqual(twice, plain);
+  assert.deepEqual(b, a);
+  assert.ok(new Set(plain.player).size > 0.9 * plain.player.length && new Set([...plain.player, ...plain.mob]).size > 0.9 * (plain.player.length + plain.mob.length)); // (each strike its own luck)
+  // another seed, other luck
+  const other = { player: [], mob: [] };
+  fightOdds(g, sheet(other, false), { lives: 50, seed: 4 });
+  assert.notDeepEqual(other.player.slice(0, 5), plain.player.slice(0, 5));
+});
+
 test('fightOdds() with food: the lives follow one another as on a slay task, HP is carried from one to the next and eaten back by auto-eat, and a death starts again at full HP', () => {
   let source = () => 0.99;
   const g = { G: { SPIRIT_DRAIN_PER_HIT_TAKEN: 0, SPIRIT_DRAIN_PER_ATTACK: 0 }, rollWith(f) { const was = source; source = f; return was; } };

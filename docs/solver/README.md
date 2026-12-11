@@ -1650,6 +1650,15 @@ runs put what a run to wave 10 costs with its food off by an eighth (heavy-taile
 through soonest: 200 runs in all reach wave 10 and 60 wave 20 (CHAOS_EARLY), each the same run as its number
 played out would be up to there, and a kind reset at a wave is the mean of every run that goes that far. Under a
 second for a state. The kinds reset deeper and the run to the wipe still hang on ten runs.
+THE LUCK OF A FIGHT'S LIVES (fight.js fightOdds). The same fault in the fights of slay tasks: the hundred lives
+of a mob were rolled on one luck from first to last, so the first roll that fell otherwise in another state of
+the account sent every later strike onto other luck. What a kill costs with its food is off by about 4% on a
+hundred lives either way, and two states were compared with nearly as much noise: a level more of Strike, worth
+under 1% of a kill, came out 3% up or down; Dual Wield, worth 11%, 5 to 7% up or down. Now every strike, the
+player's or the mob's, is rolled on luck made from the seed, the life's number, the side and the strike's number,
+so two states meet the same luck strike by strike however many rolls a strike takes: the level of Strike is told
+to 0.4 to 0.7%, Dual Wield to 1.3 to 2.2% (four mobs, a level 50 account in a Titanium set, forty seeds). A
+state's own figures are as rough as before.
 ROWS THAT STOP A COLUMN ALL BUT TOGETHER (lp.js, the row to leave on; TIE). FAULT found by the same stop, in the
 route rebuild on 0dd7559: a step's plan of 747 rows cost 0.4857 h and its prices proved 0.3815 (kept:
 solver/lp-close-tie-1.json; the answer was right, its proof was not). Rows were a tie when what they let through

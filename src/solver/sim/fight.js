@@ -113,7 +113,11 @@ export function mobLife({ G, player, mob, state, readings = PLAN, food = null, s
 /**
  * The odds of a fight by many lives of the mob: an ESTIMATE for whoever plans (the simulation itself plays every
  * fight roll by roll). `sheet`: fightSheet()'s result. Each life is rolled from a source of this function's own
- * (`seed`); the game's rolls go back to whoever had them. No potion is bought for a life.
+ * (`seed`); the game's rolls go back to whoever had them. No potion is bought for a life. Every strike, the
+ * player's or the mob's, is rolled on luck of its own, made from the seed, the life's number, the side and the
+ * strike's number: two states of an account meet the same luck strike by strike, however many rolls a strike
+ * takes, so what they differ by is told far more closely than either's own figures (with one luck for all the
+ * lives a level more of Strike, worth under 1% of a kill, came out 3% up or down; now 0.4 to 0.7%).
  * Without `food` each life starts at full HP and nothing is eaten. With `food` ({ foods: [{ id, heal }] (as much of
  * each as is asked), cooldown (seconds between bites), threshold (the share of max HP at or below which auto-eat
  * bites), maxWaste (food.js pickFood) }) the lives follow one another as the kills of a slay task do: HP is carried
@@ -145,7 +149,12 @@ export function fightOdds(game, sheet, { lives = 200, seed = 1, readings = PLAN,
           return s.hp - before;
         },
       };
-      const life = mobLife({ G: game.G, player: sheet.player, mob: sheet.mob, state, readings, food: eat || null });
+      // each strike on luck of its own: the source starts anew from the seed, the life, the side and the strike's number
+      let mine = 0, theirs = 0;
+      const anew = (side, k) => { a = (Math.imul(seed >>> 0, 0x9E3779B1) ^ Math.imul(i + 1, 0x85EBCA6B) ^ Math.imul(side * 1000003 + k + 1, 0xC2B2AE35)) >>> 0; };
+      const player = { ...sheet.player, strike: (...args) => { anew(1, mine++); return sheet.player.strike(...args); } };
+      const mob = { ...sheet.mob, strike: (...args) => { anew(2, theirs++); return sheet.mob.strike(...args); } };
+      const life = mobLife({ G: game.G, player, mob, state, readings, food: eat || null });
       out.attacks.player += life.attacks.player; out.attacks.mob += life.attacks.mob;
       out.seconds += life.seconds; out.taken += life.taken; out.dealt += life.hits.reduce((t, h) => t + h, 0); out.killed += life.killed ? 1 : 0;
       clock += life.seconds;
