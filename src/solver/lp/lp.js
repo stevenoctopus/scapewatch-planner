@@ -124,7 +124,16 @@ function attempt(problem, every, warm) {
 
   // the first table, kept: by rows as lists (to multiply by) and whole (to read a basis's columns from)
   const T0 = T.map(row => Float64Array.from(row));
-  const listed = () => T0.map(row => { const list = []; for (let j = 0; j < W; j++) if (row[j] !== 0) list.push([j, row[j]]); return list; });
+  // (a row's list: the columns where it is not zero and what stands there, the right-hand side apart, which is
+  // read from the kept table itself: it alone is moved after the lists are made, by settle)
+  const listed = () => T0.map(row => {
+    let count = 0;
+    for (let j = 0; j < RHS; j++) if (row[j] !== 0) count++;
+    const at = new Int32Array(count), of = new Float64Array(count);
+    count = 0;
+    for (let j = 0; j < RHS; j++) if (row[j] !== 0) { at[count] = j; of[count++] = row[j]; }
+    return { at, of };
+  });
   let rows0 = listed();
   const feasTol = 1e-8 * (1 + asked.reduce((t, v) => Math.max(t, v), 0));
   let rebuilt = 0, step = Math.max(1, every), fails = 0;
@@ -153,7 +162,13 @@ function attempt(problem, every, warm) {
     for (let k = 0; k < m; k++) {
       const out = T[k], inv = M[k];
       out.fill(0);
-      for (let i = 0; i < m; i++) { const f = inv[m + i]; if (f !== 0) for (const [j, v] of rows0[i]) out[j] += f * v; }
+      for (let i = 0; i < m; i++) {
+        const f = inv[m + i];
+        if (f === 0) continue;
+        const { at: js, of: vs } = rows0[i], count = js.length, b = T0[i][RHS];
+        for (let q = 0; q < count; q++) out[js[q]] += f * vs[q];
+        if (b !== 0) out[RHS] += f * b;
+      }
     }
     for (let k = 0; k < m; k++) { const c = basis[k]; for (let i = 0; i < m; i++) T[i][c] = i === k ? 1 : 0; }
     return true;
@@ -173,8 +188,6 @@ function attempt(problem, every, warm) {
       const v = T0[i][c];
       if (v === 0) continue;
       T0[i][RHS] += short * v;
-      const list = rows0[i], last = list.length ? list[list.length - 1] : null;
-      if (last && last[0] === RHS) last[1] = T0[i][RHS]; else list.push([RHS, T0[i][RHS]]);
     }
   };
   /** The table built again, and whether it stands: false when the basis is singular or its solution is not feasible. */
