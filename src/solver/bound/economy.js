@@ -31,8 +31,15 @@ import { solveLP, checkBound } from '../lp/lp.js';
  * `lazy` (one that seldom holds anything up: most of a queue's keys) is left out unless the set has it; the rows an
  * answer breaks are added to the set and it is solved again (`solves`: how often), until none is broken. The answer
  * is that of the whole programme, from fewer rows; a row left out has no price (0, which is its price).
+ * With { tie } (column → the hours it is worth to something else, per unit; Steven, 12 December 2026: of a step's
+ * answers of the same hours "take the tied answer worth most to the rest") the answer is one of the cheapest that
+ * is worth the most by it: the programme is solved once more with the hours held to the least found (a row more:
+ * Σ hours × amount <= that, a part in 1e9 above) for the least of Σ max(0, hours − worth) × amount, each column's time beyond what it
+ * is worth, never below nothing. `hours`, the prices and the proof stay those of the first solve; `x` is the
+ * second's, and `tied` says so. Where the second solve does not come through, the first answer stands (`tied`
+ * false): it is as cheap, and only not chosen among its equals.
  */
-export function solveEconomy({ resources, columns, needs }, { prices, active = null, every, warm = null } = {}) {
+export function solveEconomy({ resources, columns, needs }, { prices, active = null, every, warm = null, tie = null } = {}) {
   const known = res => { if (!resources[res]) throw new Error('economy: resource ' + res + ' is not declared'); return resources[res]; };
   const makers = new Map(), users = new Map();
   const push = (map, res, j, v) => { if (v) (map.get(res) || map.set(res, []).get(res)).push([j, v]); };
@@ -134,10 +141,18 @@ export function solveEconomy({ resources, columns, needs }, { prices, active = n
     // the answer and its proof go together: `hours` is what the prices prove. Where they prove far less than the
     // answer costs (the prices came out wrong, or the answer is not the cheapest), it is solved once more from
     // nothing, and what is still not proven is a fault of the solver, not an answer (lp.js orElse)
-    const unproven = a => a.value - a.bound > 1e-4 * Math.max(1, Math.abs(a.value));
+    // (no answer takes less than no time: every column's hours are nothing or more, so nothing is a floor the prices
+    // need not prove. A step the account all but has costs 5.6e-9 hours on columns that take no time, and of such
+    // columns the prices prove nothing at all: 2026-12-12, the Fortress ledger of a real account)
+    const unproven = a => a.value - Math.max(0, a.bound) > 1e-4 * Math.max(1, Math.abs(a.value));
     if (unproven(lp)) {
       lp = solve(every ? { every } : {}); solves++; pivots += lp.pivots || 0;
       // (the error carries the programme as it was solved, `programme`, to look into it: lp.js faulted hands it on)
+      // (the prices of a programme with rows left out can prove nothing where a column that takes no time draws only on
+      // such rows: its overrun has no row to go to. The rows left out all come in, and it is solved as the whole
+      // programme before anything is called a fault. 2026-12-12: a set crafted by a real account, 0.196 hours)
+      const out = lazy.filter(({ res }) => !active.has(res));
+      if ((lp.status !== 'optimal' || unproven(lp)) && out.length) { for (const { res, row } of out) { active.add(res); rows.push(row); rowNeeds.push(null); rowKeys.push('bal:' + res); } continue; }
       if (lp.status !== 'optimal' || unproven(lp)) throw Object.assign(new Error('economy: the answer is not proven (it costs ' + lp.value + ', the prices prove ' + lp.bound + ')'), { fault: true, programme: { cost: problem.cost, rows: problem.rows, ids: columns.map(c => c.id), keys: rowKeys } });
       kept.basis = names(lp.basis); kept.keys = new Set(rowKeys);
     }
@@ -152,10 +167,35 @@ export function solveEconomy({ resources, columns, needs }, { prices, active = n
     if (!broken.length) break;
     for (const { res, row } of broken) { active.add(res); rows.push(row); rowNeeds.push(null); rowKeys.push('bal:' + res); }
   }
-  columns.forEach((c, j) => { if (lp.x[j] > 0) x.set(c.id, lp.x[j]); });
+  // (`tie`: among the answers as cheap, the one worth most. A row left out that the new answer breaks comes in, and
+  // the second solve is made again: the first answer did not break it, and is still the cheapest with it)
+  let xs = lp.x, tied = false;
+  if (tie) {
+    const cost = columns.map(c => Math.max(0, c.hours - (tie(c) || 0)));
+    const budget = { a: columns.map((c, j) => [j, c.hours]).filter(([, v]) => v > 0), op: '<=', b: lp.value * (1 + 1e-9) + 1e-12 };
+    try {
+      for (let from = lp.basis, was = rows.length; ;) {
+        // (the first answer's basis, the new rows on their own unit columns: the rows are one more now)
+        const n = columns.length, m = rows.length + 1, begin = [...from.map(j => (j < n + was ? j : j + (m - was))), ...Array.from({ length: m - was }, (_, k) => n + m + was + k)];
+        const second = solveLP({ cost, rows: [...rows, budget] }, { ...(every ? { every } : {}), warm: begin });
+        if (second.status !== 'optimal') break;
+        const broken = lazy.filter(({ res, row }) => {
+          if (active.has(res)) return false;
+          let left = -row.b, size = Math.abs(row.b);
+          for (const [j, v] of row.a) { left += v * second.x[j]; size += Math.abs(v * second.x[j]); }
+          return left < -1e-7 * (1 + size);
+        });
+        if (!broken.length) { xs = second.x; tied = true; break; }
+        // (the budget row was the last: the basis is told as if the new rows came after the old ones and before it)
+        from = second.basis.map(j => (j === n + m - 1 ? -1 : j >= n + m ? (j === n + 2 * m - 1 ? -1 : j - 1) : j)).filter(j => j >= 0); was = rows.length;
+        for (const { res, row } of broken) { active.add(res); rows.push(row); rowNeeds.push(null); rowKeys.push('bal:' + res); }
+      }
+    } catch (e) { tied = false; xs = lp.x; }
+  }
+  columns.forEach((c, j) => { if (xs[j] > 0) x.set(c.id, xs[j]); });
   rows.forEach((r, i) => { if (rowNeeds[i] !== null) price.set(rowNeeds[i], lp.y[i] * r.b); });
   const rowPrices = new Map(rowKeys.map((k, i) => [k, lp.y[i]]));
-  return { status: lp.status, hours: Math.max(0, lp.bound), value: lp.value, x, covered, omitted, price, merged, rowPrices, rows: rows.length, columns: columns.length, solves, pivots, warmed: !!lp.warmed };
+  return { status: lp.status, hours: Math.max(0, lp.bound), value: lp.value, x, covered, omitted, price, merged, rowPrices, rows: rows.length, columns: columns.length, solves, pivots, warmed: !!lp.warmed, ...(tie ? { tied } : {}) };
 }
 
 /**

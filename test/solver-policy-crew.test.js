@@ -44,3 +44,14 @@ test('real game: a build with a crew is the build alone: the same steps in the s
   assert.deepEqual(alone.by, [null]); // (alone: no member is named)
   assert.ok(three.by.length > 1, 'more than one member measured: ' + JSON.stringify(three.by));
 });
+
+test('real game: a build begun again with the table it kept does not measure the table anew, and takes the same next step as the build that went on', { skip }, () => {
+  const out = JSON.parse(execFileSync(process.execPath, [fileURLToPath(new URL('./solver/crew-build.mjs', import.meta.url))], { env: { ...process.env, CORES: '1', AGAIN: '1' }, encoding: 'utf8', maxBuffer: 1 << 26 }));
+  const { table, with: kept, without } = out.again;
+  assert.equal(out.steps.length, 3, JSON.stringify(out.steps));
+  assert.ok(table > 1, 'a table was kept at the third step: ' + table);
+  assert.deepEqual(kept.steps.map(s => s[0]), out.steps.map(s => s[0]));
+  // (without the table every candidate is measured again; with it, only the ones the choice of the step asks)
+  assert.ok(without.measured >= table, without.measured + ' measured without the table, of ' + table);
+  assert.ok(kept.measured < without.measured && kept.measured < table, kept.measured + ' measured with the table, ' + without.measured + ' without, of ' + table);
+});

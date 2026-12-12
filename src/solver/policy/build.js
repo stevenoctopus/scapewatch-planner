@@ -421,8 +421,23 @@ export function farOf(game, data, sim, plan, { had = null, styles = false } = {}
  * fell by) and `rate` (the gain for each hour of the candidate, its gate included) as they stood when it was taken,
  * each step of a gate with `gate`, the entry it is the gate of. A gate is taken whole, also past `most`.
  */
-export function chainBuild(game, data, sim, { first = [], only = null, skills: asked = null, worth = 10, most = Infinity, least = 0, refresh = 25, luck = 1, log = null, progress = null, crew = null, gear = !only, drops = !only, talents = !only, specials = !only, whetstones = !only, gems = !only, chaos = !only, styles = !only, reach: ending = false, readings = PLAN } = {}) {
+export function chainBuild(game, data, sim, { first = [], only = null, skills: asked = null, worth = 10, most = Infinity, least = 0, refresh = 25, luck = 1, log = null, progress = null, crew = null, kept = null, keep = null, gear = !only, drops = !only, talents = !only, specials = !only, whetstones = !only, gems = !only, chaos = !only, styles = !only, reach: ending = false, readings = PLAN } = {}) {
   const notes = [], pending = [], skills = sim.account.skills;
+  // What every member of a crew must hold alike to the last digit: worked out by the host alone and handed to the
+  // others (`shared`). A step's answer is such a thing: it is often one of several of the same hours that pay other
+  // XP by the way, and two members that stood on different ones would go on with different accounts (2026-12-12: a
+  // crew of eight parted at its fiftieth step). So are the gains the talent points are chosen by, where two kinds
+  // of node can gain the same. What the host could not have is told the others as its error.
+  const shared = (id, make) => {
+    if (!crew) return make();
+    if (crew.k !== 0) { const r = crew.exchange(id, []).find(x => x.shared); if (r.error) throw Object.assign(new Error(r.error.message), r.error.fault ? { fault: true } : {}); return r.value; }
+    let value, error = null;
+    try { value = make(); } catch (e) { error = e; }
+    crew.exchange(id, [{ shared: true, value, error: error ? { message: error.message, fault: !!error.fault } : null }]);
+    if (error) throw error;
+    return value;
+  };
+  const slim = full => ({ hours: full.hours, xp: full.xp, tasks: full.tasks, took: full.took, crafted: full.crafted, made: full.made, rates: full.rates ? { mobs: full.rates.mobs, raids: full.rates.raids, chaosSole: full.rates.chaosSole } : null });
   // what the account has had as its own up to the step being chosen (plan.js planInput's `had`): what the chain's
   // steps beat and cleared (chain.js tells it), the bands of the plans made here; every plan and measure is held to it
   let had = null;
@@ -547,8 +562,8 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
     if (fresh.length) {
       const plan = planOf(game, data, sim, { readings, inputs: true, had: havingHad(got) }), held = heldReach(plan);
       had = hadReach(plan);
-      const base = baseOf(plan, held, had);
-      for (const c of fresh) kinds.set(c.key, { at: i, gain: base - chainPlan(game, data, sim, [{ talent: c.id, tree: c.tree }], { readings, reach: held, had }).hours });
+      const gains = shared('talents:' + i + ':' + fresh.map(c => c.key).join(), () => { const base = baseOf(plan, held, had); return fresh.map(c => base - chainPlan(game, data, sim, [{ talent: c.id, tree: c.tree }], { readings, reach: held, had }).hours); });
+      fresh.forEach((c, k) => kinds.set(c.key, { at: i, gain: gains[k] }));
     }
     const best = open.reduce((a, c) => (kinds.get(c.key).gain > kinds.get(a.key).gain ? c : a));
     return { step: { talent: best.id, tree: best.tree }, note: { gain: kinds.get(best.key).gain } };
@@ -601,12 +616,19 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
     }
     return null;
   };
+  // the table kept from a run to the next (`keep`, `kept`): the candidates as last measured, with the steps waiting,
+  // told at the head of every step and once a table measured anew is whole ({ i, table, age, reach, pending }, plain
+  // values: tableText and tableOf write and read it). A run given what an earlier one kept goes on with it where its
+  // first step to choose is that same step: it does not measure the whole table again.
+  const keeping = i => { if (keep && table) keep({ i, table, age, reach, pending }); };
   let batches = 0; // (the batches of candidates measured so far: the same count in every member of a crew)
   const pick = (i, done, got) => {
     // the steps to begin with, in their order; one that cannot be had as the account then is, is left out and told
     // (the chain says so: chain.js chainPlan's `refused`)
     if (opened) { if (log) log({ i: i - 1, step: opened, first: true }); opened = null; }
     if (opening.length) { notes.push({}); return (opened = opening.shift()); }
+    if (kept) { if (kept.i === i && !table) { table = kept.table; age = kept.age; reach = kept.reach; pending.push(...kept.pending); } kept = null; }
+    keeping(i);
     const waiting = nextPending(i);
     if (waiting) return waiting;
     if (i >= most) return null;
@@ -695,7 +717,7 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
     // one had measured them all. A solver fault in any member stops them all.
     const found = (c, j, seconds) => ({ j, seconds, by: crew ? crew.k : undefined, gates: c.gates, gain: c.gain, hours: c.hours, rate: c.rate, members: c.members ? c.members.map(m => ({ id: m.id, gain: m.gain, hours: m.hours })) : null });
     const apply = (c, r) => {
-      c.gates = r.gates; c.gain = r.gain; c.hours = r.hours; c.rate = r.rate;
+      c.gates = r.gates; c.gain = r.gain; c.hours = r.hours; c.rate = r.rate; c.seconds = r.seconds;
       if (r.members) { c.members = c.members.filter(m => r.members.some(x => x.id === m.id)); for (const m of c.members) { const x = r.members.find(y => y.id === m.id); m.gain = x.gain; m.hours = x.hours; } }
     };
     const heard = (c, r, by) => { if (progress) progress({ i, measured: c.step, gain: r.gain, rate: r.rate, hours: r.hours, seconds: r.seconds, left: table.length, by }); };
@@ -763,10 +785,11 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
       c.rate = n && c.hours > 0 ? c.gain / c.hours : n && c.gain > 0 ? Infinity : -Infinity;
     };
     const fresh = table.filter(c => (c.looked = c.rate === undefined));
-    if (fresh.length) batch(fresh).forEach((r, j) => apply(fresh[j], r));
+    if (fresh.length) { batch(fresh).forEach((r, j) => apply(fresh[j], r)); keeping(i); }
     // (measured ahead: with a crew, when the best is to be measured afresh the ones next in line are measured with it,
     // by the other members. What they found is used only if the build comes to them while the account is as it is,
-    // in the order it would have measured them alone)
+    // in the order it would have measured them alone. One that took much longer to measure last time than the best
+    // did is not measured ahead: the batch ends with its slowest, and the best alone is mostly the step taken)
     const ahead = new Map();
     for (;;) {
       // the best by what is known of each; measured afresh, it is taken if it is still the best
@@ -789,14 +812,19 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
         return nextPending(i, plan);
       }
       if (!ahead.has(c)) {
-        const next = crew ? table.filter(x => x !== c && !x.looked && !ahead.has(x) && x.gain > 0 && x.rate >= least).slice(0, crew.n - 1) : [], list = [c, ...next];
+        const quick = Math.max(30, 2 * (c.seconds || 0));
+        const next = crew ? table.filter(x => x !== c && !x.looked && !ahead.has(x) && x.gain > 0 && x.rate >= least && !(x.seconds > quick)).slice(0, crew.n - 1) : [], list = [c, ...next];
         batch(list).forEach((r, j) => ahead.set(list[j], r));
       }
       apply(c, ahead.get(c)); ahead.delete(c);
       c.looked = true;
     }
   };
-  const chain = chainPlan(game, data, sim, pick, { readings, luck, refused });
+  const chain = chainPlan(game, data, sim, pick, { readings, luck, refused, settle: crew ? (i, taken, make) => shared('step:' + i + ':' + JSON.stringify(taken), () => slim(make())) : null });
   chain.steps = chain.steps.map((s, i) => ({ ...s, ...notes[i] }));
   return chain;
 }
+
+/** What a build keeps of its table (chainBuild's `keep`) as text, and read back (`kept`): the figures that are no JSON (Infinity) are written as words. */
+export const tableText = state => JSON.stringify(state, (k, v) => (v === Infinity ? '+inf' : v === -Infinity ? '-inf' : v));
+export const tableOf = text => JSON.parse(text, (k, v) => (v === '+inf' ? Infinity : v === '-inf' ? -Infinity : v));

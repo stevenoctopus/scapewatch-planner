@@ -102,7 +102,7 @@ const nameOf = step => ({ entry: () => step, craft: () => craftsOf(step).join(' 
  * (Map(entry id → expected count); held.js heldOf hands it to every plan of that account: a chain planned from
  * there goes on from it). A step in a list whose entry the steps before won by the way is a step of no hours.
  */
-export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wanted = true, luck = 1, reach = null, had = null, grown = false, probe = false, refused = null, memo = null } = {}) {
+export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wanted = true, luck = 1, reach = null, had = null, grown = false, probe = false, refused = null, memo = null, settle = null } = {}) {
   const { G } = game, d = sim.d, skills = sim.account.skills, world = sim.log.world, byId = new Map(sim.log.entries.map(e => [e.id, e]));
   const top = Math.max(...Object.keys(data.xpTable).map(Number));
   const levelAt = (skill, xp, from) => { const max = Math.min(G.maxLevelFor(skill), top); let level = from; while (level < max && xp + 1e-6 >= data.xpTable[level + 1]) level++; return level; };
@@ -283,7 +283,16 @@ export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wante
       // (an entry the steps before it won by the way: a step of no hours)
       if (kind(taken) === 'entry' && byWay.has(taken)) { full = { hours: 0, xp: {}, tasks: {} }; break; }
       try {
-        full = probe && kind(taken) === 'level' ? { hours: 0, xp: { [taken.skill]: Math.max(0, data.xpTable[taken.level] - skills[taken.skill].xp) }, tasks: {} } : stepPlan(game, data, sim, taken, { readings, had: got });
+        // (`settle` (i, step, make): whoever plans the chain may take the step's answer from elsewhere than `make`: build.js, a crew)
+        // (`later`: what the step's answers of the same hours are chosen by, the worth of what they make to the plan of
+        // the account as it is before the step: laterOf. Found once for the chains that begin alike, `memo`)
+        const lp = !['talent', 'wear'].includes(kind(taken)) && !(probe && kind(taken) === 'level');
+        // (kept beside the steps' costs, on the memo itself: `memo.later`, by the steps before)
+        const laters = memo ? memo.later || (memo.later = new Map()) : null;
+        const later = !lp ? null : laters && laters.has(key) ? laters.get(key) : laterOf(game, data, sim, { readings, reach, had: got });
+        if (lp && laters) laters.set(key, later);
+        const make = () => (probe && kind(taken) === 'level' ? { hours: 0, xp: { [taken.skill]: Math.max(0, data.xpTable[taken.level] - skills[taken.skill].xp) }, tasks: {} } : stepPlan(game, data, sim, taken, { readings, had: got, later }));
+        full = settle ? settle(i, taken, make) : make();
         if (memo && !(probe && kind(taken) === 'level')) memo.set(at, { hours: full.hours, xp: full.xp, tasks: full.tasks, took: full.took, crafted: full.crafted, made: full.made, rates: full.rates ? { mobs: full.rates.mobs, raids: full.rates.raids, chaosSole: full.rates.chaosSole } : null });
         break;
       } catch (e) { if (e.fault || !refused || Array.isArray(steps)) throw e; refused(i, step, e); }
@@ -298,6 +307,23 @@ export function chainPlan(game, data, sim, steps, { readings = PLAN, rest: wante
   const begun = {}, got0 = had || { mobs: {}, raids: {}, bands: [] };
   behind({ skill: null, level: 0 }, {}, () => go(0, got0), {}, {}, [], {}, begun, got0);
   return { hours: out.reduce((t, s) => t + s.hours, 0) + rest, steps: out, rest, ...(begun.won ? { begun } : {}), ...(far !== undefined ? { restFar: far } : {}), ...(today !== undefined ? { restToday: today } : {}) };
+}
+
+/**
+ * What a thing done is worth later, for a step's choice among its answers of the same hours (stepPlan's `later`):
+ * column → the hours by which what it makes and uses, once more, lowers the plan of the account of `sim` as it is
+ * (economy.js worth, at that plan's prices; what that plan does not count is worth nothing). The prices are a
+ * first measure, at the account's rates of now, and are used only among answers as cheap as each other. Null where
+ * the account has no plan.
+ */
+export function laterOf(game, data, sim, { readings = PLAN, reach = null, had = null } = {}) {
+  return orElse(() => {
+    const { input } = planInput(game, data, sim, { readings, inputs: true, reach, had });
+    const model = boundModel(input), r = solveEconomy(model, { active: planRows(game), warm: planWarm(game) });
+    if (r.status !== 'optimal') return null;
+    const w = worth(model, r.rowPrices), part = o => Object.fromEntries(Object.entries(o || {}).filter(([res]) => model.resources[res]));
+    return c => w({ makes: part(c.makes), uses: part(c.uses) });
+  }, () => null);
 }
 
 /**
@@ -328,9 +354,12 @@ export function stepCost(game, data, sim, step, opts = {}) {
  * `spent` false (whoever plays the step now): with the rows, the reroll credits and the Lucky slots the account has
  * at hand, which a step of a chain is not given (it would have them anew at every step). `credit`: the hours a
  * reroll credit is worth later (the plan of the rest's price), counted as time of every reroll, so that the step
- * rerolls only where that pays; `hours` then holds those hours too.
+ * rerolls only where that pays; `hours` then holds those hours too. `later` (laterOf): a step has often several
+ * answers of the same hours that pay other XP by the way; with it the answer is the one of them worth most to the
+ * rest (Steven, 12 December 2026: "take the tied answer worth most to the rest"). Without it, whichever the solver
+ * stands on.
  */
-export function stepPlan(game, data, sim, step, { readings = PLAN, luck = 1, spent = true, credit = 0, had = null } = {}) {
+export function stepPlan(game, data, sim, step, { readings = PLAN, luck = 1, spent = true, credit = 0, had = null, later = null } = {}) {
   const d = sim.d, skills = sim.account.skills, world = sim.log.world;
   const kind = kindOf, name = nameOf, onOf = step => loadoutOf(game, sim, step);
   {
@@ -394,7 +423,12 @@ export function stepPlan(game, data, sim, step, { readings = PLAN, luck = 1, spe
         : made.map(item => ({ id: 'craft:' + item, terms: [['crafted:' + item, 1]], atLeast: 1 }));
     let r;
     const economy = { resources: model.resources, columns: model.columns, needs };
-    try { r = solveEconomy(economy, { active: planRows(game) }); }
+    // (the rows left out at first are this solve's own, not the ones other plans came to need: a step's answer is often
+    // one of several of the same hours that pay other XP by the way, and which one the solver stands on at the end is
+    // then not a matter of what was solved before it. Measured 2026-12-12: with the rows kept from solve to solve a
+    // crew's build and the build alone took the same steps at the same hours and differed by 72 hours in the rest)
+    // (`later`: of the answers of the same hours, the one worth most to the rest: economy.js `tie`)
+    try { r = solveEconomy(economy, { active: new Set(), tie: later }); }
     catch (e) { throw faulted(new Error('chain: ' + label + ' cannot be had as the account is when its step comes (' + e.message + ')'), e); }
     if (r.status !== 'optimal' || (r.omitted && r.omitted.length)) throw new Error('chain: ' + label + ' cannot be had as the account is when its step comes');
     const columns = new Map(model.columns.map(c => [c.id, c])), xp = {};

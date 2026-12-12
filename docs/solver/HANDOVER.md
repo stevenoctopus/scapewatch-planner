@@ -85,6 +85,12 @@ About the game (beyond the register):
   must be modelled for their value. The last is not done yet: section 4.
 - Progress was wiped at the game's full launch (his search, 2026-12-11; not checked by me against a first-hand
   source). It matters for section 5: the rank 1 hiscore account then has at most about 1,850 hours.
+- A step's answer is often one of several of the same hours that differ in what they pay by the way (Mine 10
+  at 6.295 h paid 456 or 488 Barter XP by what was solved before it, and the rest differed by 72 h between a
+  crew's build and a build alone). His ruling (2026-12-12): "take the tied answer worth most to the rest".
+  `economy.js` `tie` does it by a second solve; `chain.js` `laterOf` is the worth. A step's solve keeps no
+  rows from other solves (`active: new Set()`), and a crew's host solves each step taken and each talent's gains
+  once for all members (`build.js` `shared`), or members drift apart and the crew stops.
 
 About working together:
 - No pull requests for him to approve; work lands on its branch. Only one session works on simulator code at
@@ -253,6 +259,11 @@ Suspected, not checked:
 - The builder compares a candidate's chain (held to the plan's reach) with `plan.hours` (not held) where no
   quest begins a chain; on one account the two plans differed by 600 h of 1.86M. Probably harmless.
 - `sim/barter.js` and the plan may still disagree on wares without a value (it was a fault once).
+- The tie rule is not a full fix of history-dependence: the worth comes from the rest's plan, whose prices are
+  themselves one of several. A build begun again replays its steps and may get other by-products than the run
+  that wrote them.
+- Measuring a candidate behind a long gate is the slow part of a pick on a real account: 43, 35 and 34 minutes
+  for three candidates of 230 (2026-12-12, eight threads, Steven's export). Not solved.
 - The 2026-12-11 morning chains were ordered before five fixes of that day (styles, gate margins, dry-run
   start, potions both ways, recorded gold); nothing stored is an order chosen under today's code.
 

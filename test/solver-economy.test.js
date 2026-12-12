@@ -265,3 +265,33 @@ test('a resource whose balance is exact (`exact`) is made as much as it is used 
   near(r.hours, 5);
   near(r.x.get('ride'), 5);
 });
+
+test('answers of the same hours (`tie`): the one worth most by the worth given, at the same hours; a row left out that it breaks comes in', () => {
+  // 10 ore at an hour each, three ways: with 1 Cook XP, with 1 Barter XP, or with 3 Barter XP and a token (of which
+  // only 4 are free, on a row left out at first). An hour less is never traded for worth: the fourth way makes 100
+  // Barter XP an ore and takes two hours.
+  const model = {
+    resources: { ore: closed, 'xp:cook': closed, 'xp:barter': closed, token: { closed: true, free: 4, lazy: true } },
+    columns: [
+      { id: 'a', hours: 1, makes: { ore: 1, 'xp:cook': 1 } },
+      { id: 'b', hours: 1, makes: { ore: 1, 'xp:barter': 1 } },
+      { id: 'c', hours: 1, makes: { ore: 1, 'xp:barter': 3 }, uses: { token: 1 } },
+      { id: 'slow', hours: 2, makes: { ore: 1, 'xp:barter': 100 } },
+    ],
+    needs: [{ id: 'ore', terms: [['ore', 1]], atLeast: 10 }],
+  };
+  const by = prices => c => Object.entries(c.makes || {}).reduce((t, [res, n]) => t + n * (prices[res] || 0), 0);
+  const plain = solveEconomy(model, { active: new Set() });
+  near(plain.hours, 10);
+  assert.equal(plain.tied, undefined);
+  const cook = solveEconomy(model, { active: new Set(), tie: by({ 'xp:cook': 0.2, 'xp:barter': 0.01 }) });
+  near(cook.hours, 10); assert.equal(cook.tied, true);
+  near(cook.x.get('a'), 10); assert.ok(!((cook.x.get('slow') || 0) > 1e-6));
+  const barter = solveEconomy(model, { active: new Set(), tie: by({ 'xp:cook': 0.01, 'xp:barter': 0.1 }) });
+  near(barter.hours, 10); assert.equal(barter.tied, true);
+  near(barter.x.get('c'), 4); near(barter.x.get('b'), 6);
+  // (the hours are held to a part in 1e9: no more of the slow way than that buys)
+  assert.ok(!((barter.x.get('slow') || 0) > 1e-6) && !((barter.x.get('a') || 0) > 1e-6));
+  // (a worth of nothing: any of the cheapest, still 10 hours)
+  near(solveEconomy(model, { active: new Set(), tie: () => 0 }).hours, 10);
+});
