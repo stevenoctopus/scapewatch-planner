@@ -2,6 +2,9 @@
 //
 //   node scripts/route-build.mjs <steps.jsonl> [steps in all = 1000] [worth = 500]
 //   REACH=1 node scripts/route-build.mjs route.jsonl        # reach mode: where no candidate gains, the cheapest gate
+//   CORES=8 ...                                             # a crew of 8 threads shares out the candidates measured
+//                                                           # (src/solver/policy/crew.js: the route is the same as alone)
+//   QUIET=1 ...                                             # no line for each candidate measured
 //
 // Reads the game's files from $SW_GAME_DATA and the wiki tables from $SW_WIKI_DATA (see scripts/log-check.mjs).
 // Every step taken is appended to the jsonl file as soon as it is chosen; a run begins with the steps already
@@ -12,20 +15,26 @@ import fs from 'node:fs';
 import { game, logData, logMissing } from '../test/solver/game.js';
 import { gameSim } from '../src/solver/sim/game.js';
 import { chainBuild } from '../src/solver/policy/build.js';
+import { hostCrew, memberCrew } from '../src/solver/policy/crew.js';
 
 const [file, most = '1000', worth = '500'] = process.argv.slice(2);
 if (!file) { console.error('usage: node scripts/route-build.mjs <steps.jsonl> [steps in all] [worth]'); process.exit(2); }
 if (logMissing()) { console.error(logMissing()); process.exit(2); }
-process.on('uncaughtException', e => { if (e && e.programme) fs.writeFileSync(file + '.fault.json', JSON.stringify(e.programme)); console.error(e); process.exit(1); });
+// (a thread of a crew: it runs the same build beside the host, measures its share, and writes and prints nothing)
+const member = memberCrew();
+if (member) process.on('uncaughtException', e => { member.dead(e && e.stack || e); process.exit(1); });
+else process.on('uncaughtException', e => { if (e && e.programme) fs.writeFileSync(file + '.fault.json', JSON.stringify(e.programme)); console.error(e); process.exit(1); });
 
 const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 }), t = Date.now(), R = g.modules.RaidTreeEffects;
-const had = fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)) : [];
-const first = had.length ? had.map(x => x.step) : [{ craft: 'copper_dagger' }];
-if (!had.length) fs.writeFileSync(file, JSON.stringify({ step: first[0] }) + '\n');
+const had = member ? [] : fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)) : [];
+// (the members begin with the steps the host read: the file grows while they start)
+const first = member ? member.data.first : had.length ? had.map(x => x.step) : [{ craft: 'copper_dagger' }];
+const cores = Math.max(1, +(process.env.CORES || 1)), crew = member || (cores > 1 ? hostCrew(cores - 1, new URL(import.meta.url), process.argv.slice(2), { first }) : null);
+if (!had.length && !member) fs.writeFileSync(file, JSON.stringify({ step: first[0] }) + '\n');
 const name = s => (typeof s === 'string' ? s.split('/').slice(-2).join('/') : s.craft ? 'craft ' + [].concat(s.craft).join('+').slice(0, 30) : s.wear ? 'wear ' + s.wear : s.drink ? 'drink ' + s.drink : s.pool ? 'pool ' + s.pool
   : s.talent ? 'talent ' + s.talent + ' ' + R.getNode(s.talent).cluster + ' ' + R.getNode(s.talent).value : s.skill + ' ' + s.level);
 const seconds = () => ((Date.now() - t) / 1000).toFixed(0);
-const log = x => {
+const log = member ? null : x => {
   if (x.first) return;
   if (x.skipped) { console.log('   skipped', name(x.skipped), String(x.why).slice(0, 80)); return; }
   if (x.stuck) { console.log('   STUCK with', x.stuck.length, 'columns at the floor\'s figures:', x.stuck.join(' ').slice(0, 2000)); return; }
@@ -34,8 +43,12 @@ const log = x => {
     + (x.reach ? ' reach ' + name(x.reach) : x.gate ? ' gate of ' + name(x.gate) : x.gain !== undefined ? ' gain ' + x.gain.toFixed(1).padStart(9) + (x.rate !== undefined ? ' rate ' + x.rate.toFixed(1).padStart(9) : '') : '')
     + (x.plan ? ' plan ' + x.plan.toFixed(0) : ''));
 };
-console.log('first', first.length, 'steps');
-const b = chainBuild(g, data, sim, { first, most: +most, gear: true, talents: true, refresh: 1000, worth: +worth, reach: process.env.REACH === '1', log });
+// (each candidate as it is measured: a long step shows that it moves. QUIET=1: only the steps)
+const progress = member || process.env.QUIET === '1' ? null : x => console.log('      ' + seconds().padStart(6) + ' s  measured ' + name(x.measured).padEnd(44) + ' gain ' + (x.gain || 0).toFixed(1).padStart(9) + ' in ' + x.seconds.toFixed(0).padStart(4) + ' s, of ' + x.left + (x.by !== undefined ? ' (member ' + x.by + ')' : ''));
+if (!member) console.log('first', first.length, 'steps' + (crew ? ', a crew of ' + crew.n : ''));
+const b = chainBuild(g, data, sim, { first, most: +most, gear: true, talents: true, refresh: 1000, worth: +worth, reach: process.env.REACH === '1', log, progress, crew });
+if (member) process.exit(0);
+if (crew) crew.close();
 let sum = 0;
 console.log('--- chain');
 for (const s of b.steps) {

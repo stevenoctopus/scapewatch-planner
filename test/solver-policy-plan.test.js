@@ -541,7 +541,11 @@ test('real game: the potions an account drinks in its fights have a price: a kil
   assert.ok(rates.mobs[mob].seconds <= plain.mobs[mob].seconds); // (two levels of Strike and Heft more)
   // the plan: the kill takes the potion, the Brew panel makes it of an unfinished one, an ore and a bar, and the answer makes what its fights take
   const plan = planOf(g, data, sim, { inputs: true }), col = id => plan.model.columns.find(c => c.id === id);
-  near(col('kill:' + mob).uses['item:' + potion], rates.mobs[mob].potions[potion] * (1 + (rates.slay.corruption || 0)));
+  // (a fight fed more than one way takes its potion by the way it is fed, a `feed:` column for each meal of the kill:
+  // in a thousand lives this account eats a Shrimp once or so, which a task begun at full HP does without)
+  const kill = col('kill:' + mob), meals = kill.uses['meal:' + mob], feeds = plan.model.columns.filter(c => c.id.startsWith('feed:' + mob + ':'));
+  if (meals) { assert.ok(feeds.length > 1); for (const c of feeds) near(c.uses['item:' + potion] * meals, rates.mobs[mob].potions[potion] * (1 + (rates.slay.corruption || 0))); }
+  else near(kill.uses['item:' + potion], rates.mobs[mob].potions[potion] * (1 + (rates.slay.corruption || 0)));
   const made = col('craft:' + potion);
   assert.deepEqual([made.hours, made.uses, made.makes['item:' + potion], made.makes['xp:brew']], [0, { 'item:unf_skirmish_potion': 1, 'item:copper_ore': 1, 'item:copper_bar': 1 }, 1, 16]);
   assert.ok(col('craft:' + shell) && plan.x.get('craft:' + potion) > 1 && plan.x.get('do:brew/unf_skirmish_potion') > 0, String(plan.x.get('craft:' + potion)));

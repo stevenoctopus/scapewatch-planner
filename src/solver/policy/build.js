@@ -415,13 +415,13 @@ export function farOf(game, data, sim, plan, { had = null, styles = false } = {}
  * log as { i, stuck: [the columns still at the floor's figures] } (what of the Fortress no level reaches waits for what the rest of the log gives: Fortress rares, pets, capes, talents). styles (true: all, or the styles named): the styles other than the account's own are looked at: the sets of a style it has a loadout of are candidates (madeSet, worn on that loadout), and at the end of a route a style it has no loadout of is something not reached, whose gate is its first weapon and ammo (farOf). most: the most steps. least: the hours the chain has to fall for each hour a candidate takes (0:
  * any fall). refresh: after this many steps every candidate is measured anew. luck: the luck that says which member
  * a pool gives (chain.js poolDraw). log: told each step as it is taken, ({ i, step, gain?, rate?, gate?, plan?: the
- * hours of the plan of the account before it }), and ({ i, again: [step] }) the candidates looked at again because
+ * hours of the plan of the account before it }), and ({ i, again: [step] }) (progress: each candidate as it is measured, see there) the candidates looked at again because
  * the account has reached something new (a long build shows where it is).
  * Returns chain.js chainPlan's result for the chain built, each candidate taken with `gain` (the hours the chain
  * fell by) and `rate` (the gain for each hour of the candidate, its gate included) as they stood when it was taken,
  * each step of a gate with `gate`, the entry it is the gate of. A gate is taken whole, also past `most`.
  */
-export function chainBuild(game, data, sim, { first = [], only = null, skills: asked = null, worth = 10, most = Infinity, least = 0, refresh = 25, luck = 1, log = null, gear = !only, drops = !only, talents = !only, specials = !only, whetstones = !only, gems = !only, chaos = !only, styles = !only, reach: ending = false, readings = PLAN } = {}) {
+export function chainBuild(game, data, sim, { first = [], only = null, skills: asked = null, worth = 10, most = Infinity, least = 0, refresh = 25, luck = 1, log = null, progress = null, crew = null, gear = !only, drops = !only, talents = !only, specials = !only, whetstones = !only, gems = !only, chaos = !only, styles = !only, reach: ending = false, readings = PLAN } = {}) {
   const notes = [], pending = [], skills = sim.account.skills;
   // what the account has had as its own up to the step being chosen (plan.js planInput's `had`): what the chain's
   // steps beat and cleared (chain.js tells it), the bands of the plans made here; every plan and measure is held to it
@@ -686,7 +686,40 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
     const held = heldReach(plan), memo = new Map(), probes = new Map();
     let base; // (baseOf, found when the first candidate is measured: a step with none to measure asks no plan for it)
     const from = () => (base === undefined ? (base = baseOf(plan, held, had)) : base);
-    const measure = c => {
+    // (progress: told each candidate as it is measured, ({ i, measured: step, gain, rate, hours, seconds, left: the
+    // candidates of the table }): a long step shows that it moves, and what takes its time)
+    // Candidates are measured a batch at a time: each is measured with the candidate left as it was, and what was
+    // found (`found`) is written on it when the build comes to it (`apply`). With a crew (crew.js) the batch is
+    // shared out, the j-th to member j mod n, and the members exchange what they found: the build goes on as if
+    // one had measured them all. A solver fault in any member stops them all.
+    const found = (c, j, seconds) => ({ j, seconds, gates: c.gates, gain: c.gain, hours: c.hours, rate: c.rate, members: c.members ? c.members.map(m => ({ id: m.id, gain: m.gain, hours: m.hours })) : null });
+    const apply = (c, r) => {
+      c.gates = r.gates; c.gain = r.gain; c.hours = r.hours; c.rate = r.rate;
+      if (r.members) { c.members = c.members.filter(m => r.members.some(x => x.id === m.id)); for (const m of c.members) { const x = r.members.find(y => y.id === m.id); m.gain = x.gain; m.hours = x.hours; } }
+    };
+    const heard = (c, r, by) => { if (progress) progress({ i, measured: c.step, gain: r.gain, rate: r.rate, hours: r.hours, seconds: r.seconds, left: table.length, by }); };
+    const batch = list => {
+      const out = new Array(list.length), mine = [];
+      list.forEach((c, j) => {
+        if (crew && j % crew.n !== crew.k) return;
+        const was = { gates: c.gates, gain: c.gain, hours: c.hours, rate: c.rate, members: c.members, each: c.members ? c.members.map(m => [m, m.gain, m.hours]) : null }, began = Date.now();
+        let r;
+        try { measureOne(c); r = found(c, j, (Date.now() - began) / 1000); }
+        catch (e) { if (!crew) throw e; r = { j, error: { message: e.message, programme: e.programme || null } }; }
+        c.gates = was.gates; c.gain = was.gain; c.hours = was.hours; c.rate = was.rate;
+        if (was.members) { c.members = was.members; for (const [m, gain, hours] of was.each) { m.gain = gain; m.hours = hours; } }
+        out[j] = r; mine.push(r);
+        if (!r.error) heard(c, r, crew ? crew.k : undefined);
+      });
+      if (crew) {
+        let h = 5381; for (const c of list) for (const ch of c.key || JSON.stringify(c.step)) h = (Math.imul(h, 33) ^ ch.charCodeAt(0)) >>> 0;
+        const all = crew.exchange(i + ':' + list.length + ':' + h, mine), bad = all.find(r => r.error);
+        if (bad) throw Object.assign(new Error(bad.error.message), { fault: true }, bad.error.programme ? { programme: bad.error.programme } : {});
+        for (const r of all) { if (out[r.j] === undefined) heard(list[r.j], r, r.j % crew.n); out[r.j] = r; }
+      }
+      return out;
+    };
+    const measureOne = c => {
       if (c.members) return measurePool(c);
       c.gates = typeof c.step === 'string' ? gates(c.step) : c.set !== undefined ? setGates(c) : c.whet !== undefined ? whetGates(c) : [];
       try {
@@ -726,7 +759,12 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
       c.gain = gain; c.hours = n ? hours / n : Infinity;
       c.rate = n && c.hours > 0 ? c.gain / c.hours : n && c.gain > 0 ? Infinity : -Infinity;
     };
-    for (const c of table) { c.looked = c.rate === undefined; if (c.looked) measure(c); }
+    const fresh = table.filter(c => (c.looked = c.rate === undefined));
+    if (fresh.length) batch(fresh).forEach((r, j) => apply(fresh[j], r));
+    // (measured ahead: with a crew, when the best is to be measured afresh the ones next in line are measured with it,
+    // by the other members. What they found is used only if the build comes to them while the account is as it is,
+    // in the order it would have measured them alone)
+    const ahead = new Map();
     for (;;) {
       // the best by what is known of each; measured afresh, it is taken if it is still the best
       table.sort((a, b) => b.rate - a.rate);
@@ -747,7 +785,11 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
         pending.push({ step: c.step, note: { gain: c.gain, rate: c.rate } });
         return nextPending(i, plan);
       }
-      measure(c);
+      if (!ahead.has(c)) {
+        const next = crew ? table.filter(x => x !== c && !x.looked && !ahead.has(x) && x.gain > 0 && x.rate >= least).slice(0, crew.n - 1) : [], list = [c, ...next];
+        batch(list).forEach((r, j) => ahead.set(list[j], r));
+      }
+      apply(c, ahead.get(c)); ahead.delete(c);
       c.looked = true;
     }
   };

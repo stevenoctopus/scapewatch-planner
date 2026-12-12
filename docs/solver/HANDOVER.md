@@ -199,6 +199,27 @@ Known to be wrong or rough (README has more under each section's "not built"):
   for quest_unlocks/globe_of_skills_t1) is NOT explained. Every build of that day stood long at its third step.
   A fault of the solver now carries its programme whatever it is (economy.js), so route-build.mjs writes
   <steps.jsonl>.fault.json, and the error says the pivots made, the size, the rebuilds and whether it stood still.
+- WHERE A ROUTE BUILD'S TIME WENT, AND WHAT WAS DONE (12 December; profiles of scripts/route-build.mjs). 91% was
+  sampling fights, 3.5% the LP. (1) A fight is told by 1,000 lives, not 100 (plan.js FIGHT_LIVES): a hundred lives
+  on one seed told a Feeble Mushroom's food 10% and its time 3% too high, and every mob the same way. (2) A setting
+  that kills is known at its first death: the lives of such a trial end there (fight.js untilDeath), and its figures
+  are kept apart from whole ones. (3) Fights are kept by the sheet itself (fight.js `key`: every figure the two
+  sides are made of), not by the whole account: an entry a builder tries on, or a Fish level, has no mob fought
+  anew. (4) The Fortress roles and the walking speed are read once for each state of the account (play.js). (5) A
+  build can have a crew (crew.js, CORES=8): threads that each run the whole build and share out the candidates
+  measured. The steps are the same as alone; figures agree to the solver's exactness (the twelfth digit of a plan),
+  so a tie closer than that can fall either way, as it can between two builds alone. One 15-minute trial: about
+  140 of the 257 candidates of the third step against 12 alone (an estimate; the machine was busy). After (1) to
+  (3) fights were still 70%: half the fights asked for are new ones (a gate is planned rung by rung, and a combat
+  level is another fight). The LP is now 13 to 17%.
+- "NEVER DIES" IS TOLD BY THE LIVES PLAYED, AND MORE LIVES FIND MORE DEATHS: a maxed account in a Starfallen
+  dagger and body beats 63 mobs by 100 lives and 61 by 1,000 (it dies to the Chaos Plant once in a thousand), and
+  a new account needs the Iron set for the Dire Mushroom where the next food alone did it. Kept at 1,000 as the
+  stricter reading of Steven's ruling; whether it should be a stated chance of death is his to say (asked 12
+  December, not yet answered).
+- TESTS TELL EACH TEST AS IT ENDS (test/solver/progress.mjs, loaded by npm test; SW_TEST_LOG names a file): the
+  solver's tests keep the processor busy and node writes nothing until a file ends. A build tells each candidate
+  as it is measured (QUIET=1: not). Steven's rule: no run stands 30 minutes without showing that it moves.
 - THE DUNGEON QUIRK IS THE AUTOMATOR'S, NOT THE SOLVER'S (Steven, 11 December; rule raid.heal holds what was
   measured): a run started and ended right after a kill gives full HP and starts the next fight 1.0 s after the
   kill in place of 7.0 s. It was in the plan for an hour and is out again. Do not put it back in the rules'

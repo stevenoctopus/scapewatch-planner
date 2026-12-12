@@ -688,13 +688,16 @@ const keptAt = (kept, sim, stamp, make) => {
   if (states.size > KEPT) states.delete(states.keys().next().value);
   return at;
 };
-const fightsKept = new WeakMap(); // sim → Map(stamp → Map(mob and way → fightOdds' figures))
-const fightStamp = (sim, readings) => {
-  const d = sim.d, ammo = [...sim.items].filter(([id, n]) => n > 0 && d.itemsData && d.itemsData[id] && d.itemsData[id].ammoType).map(([id]) => id).sort();
-  return JSON.stringify([sim.loadout, d.equipmentLoadouts && d.equipmentLoadouts[sim.loadout], Object.values(sim.account.skills).map(k => k.level), ammo, d.activePotions || null, d.combatPotionUse || null,
-    d.collectionsCount || 0, d.unlocks || null, d.pets || null, d.capes || null, d.raidTrees || null, readings === PLAN ? 0 : readings]);
+// The figures of the fights played, by the sheet they were played on: sheet key → Map(way → fightOdds' figures).
+// The SHEETS asked last are kept.
+const SHEETS = 20000, sheetsKept = new Map();
+const sheetStore = key => {
+  let at = sheetsKept.get(key);
+  if (at === undefined) at = new Map(); else sheetsKept.delete(key);
+  sheetsKept.set(key, at);
+  if (sheetsKept.size > SHEETS) sheetsKept.delete(sheetsKept.keys().next().value);
+  return at;
 };
-
 /**
  * The ways the fight against the mob of encounter `e` can be fed: all the foods of `food` in the bag at the
  * account's own auto-eat setting (auto-eat picks among them), and, where the foods are priced (fightFood's
@@ -716,7 +719,10 @@ export function fightOptions(game, data, sim, e, { food = fightFood(game, sim), 
   // (alone: the food cheapest to make per HP and every food that heals more; one that heals less is dearer and bites smaller)
   const least = priced ? food.foods.reduce((a, b) => (perHp(b) < perHp(a) - 1e-12 ? b : a)) : null, alone = priced ? food.foods.filter(f => f.heal >= least.heal) : [];
   // (the odds are kept while the account fights as it did: what its food takes to make moves the choice, not the fight)
-  const store = keptAt(fightsKept, sim, fightStamp(sim, readings), () => new Map());
+  // (kept by the sheet itself, fight.js `key`: an account that differs by what no fight reads, a skilling level or an
+  // entry tried, fights as it did. Until 2026-12-12 they were kept by the whole account, and every entry a builder
+  // tried had every mob fought anew: seven tenths of a route build's time)
+  const store = sheetStore(sheet.key + (readings === PLAN ? '' : JSON.stringify(readings)));
   const shaped = (o, foods, eat, fed, more = {}) => {
     const making = Object.entries(fed).reduce((t, [id, n]) => t + n * (foods.find(f => f.id === id).seconds || 0), 0);
     return { ...o, carried: foods.map(f => f.id), eat, fed, cost: o.killed > 0 ? (o.seconds + making) / o.killed : Infinity, node: e.nodeId, skills: sheet.skills, potionStyle: sheet.potionStyle, ...(shots ? { shots } : {}), ...more };
@@ -724,9 +730,19 @@ export function fightOptions(game, data, sim, e, { food = fightFood(game, sim), 
   const keeps = 1 - (food.saver || 0), full = sheet.maxHp, at = p => ({ threshold: p / 100, maxWaste: own.maxWaste });
   // (the lives of a fight fed `foods` at the setting `eat`, HP carried from life to life; `fed`: the bites that use
   // up a food, with the HP the lives ended short by owed in the food cheapest per HP)
-  const fedBy = (foods, eat) => {
+  // (`quick`: asked only whether the account lives through them: the lives end at the first death, and such an
+  // answer is kept apart, never read as the fight's figures. One with no death is whole, and kept as such)
+  const lived = (key, quick, odds) => {
+    if (store.has(key)) return store.get(key);
+    if (!quick) return store.set(key, odds(false)).get(key);
+    if (store.has(key + '|quick')) return store.get(key + '|quick');
+    const o = odds(true);
+    store.set(o.stopped ? key + '|quick' : key, o);
+    return o;
+  };
+  const fedBy = (foods, eat, quick = false) => {
     const key = [e.taskId, foods.map(f => f.id + ':' + f.heal).join(','), eat.threshold, eat.maxWaste, food.cooldown].join('|');
-    const o = store.get(key) || store.set(key, fightOdds(game, sheet, { lives: 100, readings, food: { ...food, ...eat, foods } })).get(key);
+    const o = lived(key, quick, untilDeath => fightOdds(game, sheet, { lives: FIGHT_LIVES, readings, untilDeath, food: { ...food, ...eat, foods } }));
     const fed = Object.fromEntries(Object.entries(o.bites).map(([id, n]) => [id, n * keeps]));
     const top = foods.length ? foods.reduce((x, y) => (perHp(y) < perHp(x) ? y : x)) : null;
     if (o.short > 0 && top) fed[top.id] = (fed[top.id] || 0) + o.short / top.heal * keeps;
@@ -735,10 +751,11 @@ export function fightOptions(game, data, sim, e, { food = fightFood(game, sim), 
   // (the same fight as slay tasks of the sizes the queue rolls, LATE_SIZES of its range, each entered at full HP:
   // what a task can end below full by, `rest`)
   const range = sim.queue && sim.queue.sizeRange ? sim.queue.sizeRange('mob:' + e.taskId) : null;
-  const tasks = range ? LATE_SIZES.map(q => Math.round(range.min + q * (range.max - range.min))) : null;
-  const asTasks = (foods, p) => {
+  const pair = range ? LATE_SIZES.map(q => Math.round(range.min + q * (range.max - range.min))) : null;
+  const tasks = pair ? Array(Math.max(1, Math.round(FIGHT_LIVES / (pair[0] + pair[1])))).fill(pair).flat() : null;
+  const asTasks = (foods, p, quick = false) => {
     const key = [e.taskId, 'tasks', tasks.join(','), foods.map(f => f.id + ':' + f.heal).join(','), p, own.maxWaste, food.cooldown].join('|');
-    return store.get(key) || store.set(key, fightOdds(game, sheet, { tasks, readings, food: { ...food, ...at(p), foods } })).get(key);
+    return lived(key, quick, untilDeath => fightOdds(game, sheet, { tasks, readings, untilDeath, food: { ...food, ...at(p), foods } }));
   };
   // FED AS LATE AS IS SAFE, ALWAYS (Steven, 11 December: "auto-eat when we would die but don't over eat. This
   // should be the eating method ALWAYS"; "the lowest safe HP amount. My assumption is that is the monster's max hit
@@ -752,11 +769,11 @@ export function fightOptions(game, data, sim, e, { food = fightFood(game, sim), 
   const late = foods => {
     let worst = 0;
     const safe = p => {
-      const o = fedBy(foods, at(p)).o;
+      const o = fedBy(foods, at(p), true).o;
       worst = Math.max(worst, o.worst);
       if (o.killed < 1 || p / 100 * full < worst - 1e-9) return false;
       if (!tasks) return true;
-      const t = asTasks(foods, p);
+      const t = asTasks(foods, p, true);
       worst = Math.max(worst, t.worst);
       return t.killed === 1 && p / 100 * full >= worst - 1e-9;
     };
@@ -795,6 +812,14 @@ export function fightOptions(game, data, sim, e, { food = fightFood(game, sim), 
  * Whatever is done between two slay tasks gives back no more than the first of them left missing.
  */
 const restMost = (full, mobs) => Math.min(full, Math.max(0, ...Object.values(mobs).flatMap(m => [m, ...(m.ways || [])]).map(w => w.restTask || 0)));
+/**
+ * The lives a fight's figures are told by. A hundred, as it was until 2026-12-11, told a Feeble Mushroom's food 10%
+ * and its time 3% too high on the luck of seed 1 (six seeds of a hundred lives: 1.32 to 1.49 bites a kill; 2,000
+ * lives: 1.32 to 1.36; the simulator's own 600 kills: 1.32 to 1.36), and every mob's the same way, as they meet
+ * the same luck strike by strike. A thousand is within 1% of three thousand; the rates of an account take 10 s for
+ * 3 s. The tasks that tell the HP a task leaves missing are as many kills (pairs of LATE_SIZES).
+ */
+const FIGHT_LIVES = 1000;
 const LATE_SIZES = [0.25, 0.75], LATE_LEAST = 5; // (the game's setting goes from 5% to 100%: rule food.autoEat)
 
 /**

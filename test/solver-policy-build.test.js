@@ -357,15 +357,20 @@ test('real game: the Chaos and God pieces above what is worn (upgradesOf): the r
 test('real game: the Chaos pieces above what is worn are candidates (`chaos`) once a mob the account beats drops the Chaos gem: each a step of its own, made of what its recipe asks', { skip }, () => {
   const g = game(), data = logData(), sim = gameSim(g, data, { seed: 1 });
   for (const k of Object.keys(sim.account.skills)) sim.account.addXp(k, data.xpTable[g.G.maxLevelFor(k)] - sim.account.skills[k].xp);
-  for (const id of ['fell_starfallen_dagger', 'starfallen_platebody']) { sim.items.set(id, 1); sim.equip(sim.loadout, id); }
+  // (the whole Starfallen set: in the dagger and the body alone the account dies to the Chaos Plant once in a thousand
+  // lives, so it beats no mob that drops the Chaos gem, and no Chaos piece can be made: measured 2026-12-12)
+  const set = ['starfallen_platebody', 'starfallen_shield', 'starfallen_helmet', 'starfallen_platelegs', 'starfallen_gloves'];
+  for (const id of ['fell_starfallen_dagger', ...set]) { sim.items.set(id, 1); sim.equip(sim.loadout, id); }
   Object.assign(sim.vitals, { hp: sim.d.getEffectiveMaxHP(), spirit: sim.d.getEffectiveMaxSpirit() }); sim.touch();
   // (with the queue, as a route is built: without it a plan has its tasks, and so its Barter panels and their gold,
   // for nothing, and the body gains no more than its step costs: 41 hours less, measured 2026-12-11)
   planDefaults.queue = true;
   try {
     const built = chainBuild(g, data, sim, { only: [], skills: [], chaos: true, most: 1 });
-    // the Chaos body is the one piece to look at: the dagger lacks its Ancient gem (and no God piece: no Chaos piece is worn)
-    assert.deepEqual(built.steps.map(s => s.step), [{ craft: ['chaos_starfallen_platebody'] }]);
+    // the Chaos pieces of the armour worn are the ones to look at, each a step of its own: the dagger lacks its Ancient gem (and no God piece: no Chaos piece is worn)
+    assert.equal(built.steps.length, 1);
+    const made = built.steps[0].step.craft;
+    assert.ok(made.length === 1 && set.map(id => 'chaos_' + id).includes(made[0]), JSON.stringify(built.steps[0].step));
     assert.ok(built.steps[0].gain > 100 && built.steps[0].rate > 0 && built.steps[0].hours > 1, JSON.stringify(built.steps[0]));
     assert.equal(sim.d.equipmentLoadouts[sim.loadout].body, 'starfallen_platebody'); // (the account is left as it was)
   } finally { planDefaults.queue = false; }
@@ -431,10 +436,13 @@ test('real game: a dungeon\'s gate chooses its food: of the gate on the food the
   fresh.items.set('copper_dagger', 1); fresh.equip(fresh.loadout, 'copper_dagger');
   const drop = fresh.log.entries.find(e => (e.need.ways || []).some(w => w.from.of === 'lootRoll' && w.from.encounter === 'dire_mushroom')).id;
   const set = gatesOf(g, data, fresh, drop, { foods: 0 }), eaten = gatesOf(g, data, fresh, drop);
-  assert.ok(set.some(s => s.craft) && !eaten.some(s => s.craft), JSON.stringify(eaten));
+  // (until 2026-12-12 the next food alone did it, with no set. Told by a thousand lives the account dies to the Dire
+  // Mushroom on any food it can reach without the Iron set, so both gates are the set's, 179.5 hours each: the
+  // gate with the next foods is never the dearer one)
+  assert.ok(set.some(s => s.craft), JSON.stringify(set));
   assert.ok(eaten.some(s => s.skill === 'cook' && s.level === 20) && eaten.some(s => s.skill === 'fish' && s.level === 20), JSON.stringify(eaten));
   const cost = steps => { let k = 0; return chainPlan(g, data, fresh, () => { while (k < steps.length && steps[k].skill && steps[k].level <= fresh.account.skills[steps[k].skill].level) k++; return k < steps.length ? steps[k++] : null; }, { rest: false }).hours; };
-  assert.ok(cost(eaten) < cost(set) - 5, cost(eaten) + ' against ' + cost(set));
+  assert.ok(cost(eaten) <= cost(set) + 1e-6, cost(eaten) + ' against ' + cost(set));
 });
 
 test('real game: a dungeon the account clears in fewer than half its runs has its gate still: the training at which half of them clear', { skip }, () => {

@@ -96,7 +96,13 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
   const keep = (id, n = 1) => sim.items.set(id, (sim.items.get(id) || 0) + n);
   // the map, where the client copy has one: nodes by id, the bag, and the px walked that have not paid Vigor XP yet
   const mapped = !!(d.nodesData && d.pathsData), nodeOf = new Map((d.nodesData || []).map(n => [n.id, n]));
-  const speedNow = speed || (() => walkSpeed(d, G, modules));
+  // (the walking speed without a potion hangs on what the account has, not on where it is: read once for each state
+  // of the account, `version`. A Fortress run asked it at every trip of every member: 10% of a plan's time)
+  const speedKept = { version: -1, now: null };
+  const speedNow = speed || (() => { const lv = d.skills.vigor ? d.skills.vigor.level : 1; if (speedKept.version !== version || speedKept.level !== lv) { speedKept.now = walkSpeed(d, G, modules); speedKept.version = version; speedKept.level = lv; } return speedKept.now; });
+  // (a Fortress role as the account plays it now, kept from run to run while the account is as it was: the many dry
+  // runs of a plan read the same roles, 20% of a plan's time)
+  const rolesKept = new Map();
   const bag = { slots: 0, kinds: new Set(), items: new Map(), last: null };
   let unpaid = 0;
   // an item made or looted away from a bank goes into the bag: a stackable item takes one slot, another one each
@@ -1086,12 +1092,11 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
       const level = skill => account.skills[skill].level;
       // a role as the account plays it now: its spots, its tier, its action times and chances (read again only
       // when the account has changed within the run: a level gained)
-      const rolesKept = new Map();
       const roleNow = role => {
-        const kept = rolesKept.get(role);
+        const r0 = G.GAUNTLET_ROLES[role], levels = level(r0.gatherSkill) + '|' + level(r0.processSkill), kept0 = rolesKept.get(role), kept = kept0 && kept0.levels === levels ? kept0 : null;
         if (kept && kept.version === version) return kept.now;
         const now = roleRead(role);
-        rolesKept.set(role, { version, now });
+        rolesKept.set(role, { version, levels, now });
         return now;
       };
       const roleRead = role => {

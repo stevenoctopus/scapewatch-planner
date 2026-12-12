@@ -132,7 +132,7 @@ export function mobLife({ G, player, mob, state, readings = PLAN, food = null, s
  * `rest`, by the life: what the account gets back for nothing before its next task (a successful skilling action
  * gives 1 HP, rule combat.spirit).
  */
-export function fightOdds(game, sheet, { lives = 200, seed = 1, readings = PLAN, food = null, tasks = null } = {}) {
+export function fightOdds(game, sheet, { lives = 200, seed = 1, readings = PLAN, food = null, tasks = null, untilDeath = false } = {}) {
   if (tasks && !food) throw new Error('fight: tasks are told with food');
   if (tasks) lives = tasks.reduce((t, n) => t + n, 0);
   const ends = new Set(); let rest = 0, worst = 0, hardest = 0;
@@ -167,6 +167,9 @@ export function fightOdds(game, sheet, { lives = 200, seed = 1, readings = PLAN,
       if (life.taken > hardest) hardest = life.taken;
       out.seconds += life.seconds; out.taken += life.taken; out.dealt += life.hits.reduce((t, h) => t + h, 0); out.killed += life.killed ? 1 : 0;
       clock += life.seconds;
+      // (untilDeath: the caller asks only whether the account lives through them all; the lives end at the first
+      // death, and what is returned is `stopped`, its sums those of the lives played over all the lives asked)
+      if (life.died && untilDeath) { out.stopped = true; break; }
       if (life.died) state = fresh();
       if (ends.has(i + 1)) { rest += sheet.maxHp - state.hp; state.hp = sheet.maxHp; }
     }
@@ -355,7 +358,16 @@ export function fightSheet(d, G, modules, mob, { loadout, held = () => 0, corrup
     if (pin && target && landed(first)) target.delay = (first.crit ? pin.params.delayCrit : pin.params.delayHit) || 0; // Pinning Bolt
     return damage;
   };
+  // `key`: everything the two sides and their strikes are made of, as text: the figures read from the account and
+  // the mob above, the specials worn with their numbers, and whether there is ammo to shoot. Two sheets with one
+  // key fight alike blow for blow on the same luck, whatever else the two accounts differ by (a Fish level, an
+  // entry of the log that no fight reads). A part that is no plain figure would be lost from the text: refused.
+  const plain = (k, v) => { if (typeof v === 'function') throw new Error('fight: a sheet part that is no figure (' + k + ')'); return v === undefined ? null : v; };
+  const key = JSON.stringify([style, attack, defence, wholeDefence, mobAttack, talents.attackSpeedPct || 0, usesAmmo, ammoItem, !usesAmmo || (!!ammoItem && held(ammoItem) > 0),
+    [again, ambush, execute, pierce, cleave, force, scent, momentum, bulwark, taunt, sunder, pin, steady, arc, siphon, lethal], aim, rise,
+    maxHp, d.getEffectiveMaxSpirit(), grown(mob.life), grown(mob.spirit), mob.bossSwings || 1, G.LIFE_HP_MULT, corrupted || 0], plain);
   return {
+    key,
     player: {
       interval: CombatMath.computeAttack(attacker(true), wholeDefence).attackInterval * (1 - (talents.attackSpeedPct || 0) / 100),
       strike, maxHp, rise, venge,
