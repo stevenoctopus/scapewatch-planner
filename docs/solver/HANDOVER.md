@@ -191,12 +191,14 @@ Known to be wrong or rough (README has more under each section's "not built"):
   a way beside it leaves out the HP that skilling actions and dungeon runs made for their own sake give back. A
   mob is beaten only where the account loses no life to it (BEATEN = 1, Steven: "Never dies"). A run leaves its
   host at FULL HP however it ends (wipe measured; a clear on Steven's word).
-- KNOWN FAILING TEST, A FAULT OF THE LP SOLVER (11 December): test/solver-policy-steps.test.js "the steps of an
-  armed new account" ends in "economy: the programme is infeasible" at its 18th step (strike 21). lp.js finds an
-  infeasibility of 1.19e-7 against its 1e-7 on a programme of 2,233 rows by 3,137 columns, solved from nothing;
-  with the cap on a task's free HP taken out (plan.js restMost = the max HP) it passes. Not a need that cannot
-  be met: round-off. Likely kin to "lp: the simplex did not finish" of that morning's route build. Steven: commit
-  with it failing and study it on this small case. The tolerance is not to be loosened without a reason found.
+- THE LP SOLVER CALLED A LARGE PROGRAMME IMPOSSIBLE BY ROUND-OFF, MENDED 11 December (lp.js, the end of phase one):
+  it summed what every row was left short by and compared the sum with 1e-7. On 2,233 rows by 3,137 columns, 294
+  rows that ask for nothing were each short by 3.6e-9 at most (a few of the pushes that break ties) and summed
+  to 1.19e-7. The measure is now the row left shortest; the 1e-7 is as it was. test/solver-policy-steps passes.
+- "lp: the simplex did not finish" (the route build of that morning, 25 minutes into its third step, planning
+  for quest_unlocks/globe_of_skills_t1) is NOT explained. Every build of that day stood long at its third step.
+  A fault of the solver now carries its programme whatever it is (economy.js), so route-build.mjs writes
+  <steps.jsonl>.fault.json, and the error says the pivots made, the size, the rebuilds and whether it stood still.
 - THE DUNGEON QUIRK IS THE AUTOMATOR'S, NOT THE SOLVER'S (Steven, 11 December; rule raid.heal holds what was
   measured): a run started and ended right after a kill gives full HP and starts the next fight 1.0 s after the
   kill in place of 7.0 s. It was in the plan for an hour and is out again. Do not put it back in the rules'

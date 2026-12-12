@@ -124,8 +124,11 @@ export function solveEconomy({ resources, columns, needs }, { prices, active = n
   };
   const names = basis => { const n = columns.length, m = rows.length; return basis.map(j => (j < n ? 'c:' + columns[j].id : j < n + m ? 's:' + rowKeys[j - n] : 'u:' + rowKeys[j - n - m])); };
   let lp, solves = 0, pivots = 0;
+  // (a fault of the solver carries the programme it faulted on, `programme`, with the basis it was begun from and
+  // the names of its columns and rows: scripts/route-build.mjs writes it out to be solved again and looked into)
+  const solve = options => { try { return solveLP(problem, options); } catch (e) { if (e && e.fault && !e.programme) e.programme = { ...problem, warm: options.warm || null, columns: columns.map(c => c.id), rowKeys }; throw e; } };
   for (;;) {
-    lp = solveLP(problem, { ...(every ? { every } : {}), warm: named() }); solves++; pivots += lp.pivots || 0;
+    lp = solve({ ...(every ? { every } : {}), warm: named() }); solves++; pivots += lp.pivots || 0;
     if (lp.status === 'optimal') { kept.basis = names(lp.basis); kept.keys = new Set(rowKeys); }
     if (lp.status !== 'optimal') throw new Error('economy: the programme is ' + lp.status + ' (a need that the columns cannot meet, or a column that makes time)');
     // the answer and its proof go together: `hours` is what the prices prove. Where they prove far less than the
@@ -133,7 +136,7 @@ export function solveEconomy({ resources, columns, needs }, { prices, active = n
     // nothing, and what is still not proven is a fault of the solver, not an answer (lp.js orElse)
     const unproven = a => a.value - a.bound > 1e-4 * Math.max(1, Math.abs(a.value));
     if (unproven(lp)) {
-      lp = solveLP(problem, every ? { every } : {}); solves++; pivots += lp.pivots || 0;
+      lp = solve(every ? { every } : {}); solves++; pivots += lp.pivots || 0;
       // (the error carries the programme as it was solved, `programme`, to look into it: lp.js faulted hands it on)
       if (lp.status !== 'optimal' || unproven(lp)) throw Object.assign(new Error('economy: the answer is not proven (it costs ' + lp.value + ', the prices prove ' + lp.bound + ')'), { fault: true, programme: { cost: problem.cost, rows: problem.rows, ids: columns.map(c => c.id), keys: rowKeys } });
       kept.basis = names(lp.basis); kept.keys = new Set(rowKeys);

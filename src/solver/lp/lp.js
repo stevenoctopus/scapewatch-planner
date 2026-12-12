@@ -314,7 +314,7 @@ function attempt(problem, every, warm) {
       fallback = null;
       if (++since >= step) { since = 0; if (!refresh(cost, d, c)) stalled = 0; }
     }
-    throw Object.assign(new Error('lp: the simplex did not finish'), { fault: true });
+    throw Object.assign(new Error('lp: the simplex did not finish (' + (50 * (n + 2 * m) + 1000) + ' pivots on ' + m + ' rows by ' + n + ' columns, ' + rebuilt + ' rebuilds, ' + stalled + ' pivots in a row that moved nothing at the end)'), { fault: true });
   };
 
   /**
@@ -381,11 +381,14 @@ function attempt(problem, every, warm) {
   if (open) run(d, j => !blocked(j), c1);
   let infeasibility = 0;
   // what is left of a row counts only beyond the row's own push: a row that asks for nothing and that no column can
-  // help is left short by exactly its push, and many of those must not add up to an impossible programme
+  // help is left short by exactly its push, and many of those must not add up to an impossible programme. So the
+  // measure is the row left shortest, not the sum over the rows: a row that hangs on other pushed rows is short by
+  // a few pushes more, and a sum of such grows with the programme (seen 2026-12-11: 294 rows asking nothing, each
+  // short by 3.6e-9 at most, summed to 1.19e-7 on 2,233 rows by 3,137 columns and called impossible at 1e-7)
   for (let i = 0; i < m; i++) {
     if (!blocked(basis[i])) continue;
-    if (basis[i] >= TWIN) { infeasibility += Math.max(0, T[i][RHS] - 1e-9); continue; }
-    const k = basis[i] - n - m; infeasibility += Math.max(0, T[i][RHS] - nudge[k]) / Math.max(1, asked[k]);
+    if (basis[i] >= TWIN) { infeasibility = Math.max(infeasibility, T[i][RHS] - 1e-9); continue; }
+    const k = basis[i] - n - m; infeasibility = Math.max(infeasibility, (T[i][RHS] - nudge[k]) / Math.max(1, asked[k]));
   }
   // (from a basis given, "nothing satisfies it" is left to the solve from nothing to say)
   if (infeasibility > 1e-7) return warm ? null : { status: 'infeasible' };
