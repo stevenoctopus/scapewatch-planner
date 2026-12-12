@@ -335,7 +335,7 @@ test('real game: a build holds every plan to what the account has had: mobs it b
   }, { rest: false });
   assert.ok(seen.lost.length > 0, 'the weaker dagger loses no mob');
   assert.deepEqual(seen.mobs, [...beaten].sort());
-  assert.ok(Math.abs(seen.plan - seen.plain) > 1, seen.plan + ' against ' + seen.plain);
+  assert.ok(Math.abs(seen.plan - seen.plain) > 0.1, seen.plan + ' against ' + seen.plain); // (0.76 h since a dungeon run owes no food: the mobs kept feed less of the plan)
   near(told.find(x => x.i === 2 && x.step).plan, seen.plan);
   near(built.steps[2].gain, seen.plan - seen.after);
 });

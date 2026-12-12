@@ -126,9 +126,17 @@ export function mobLife({ G, player, mob, state, readings = PLAN, food = null, s
  * Returns { seconds (mean of a life, to the kill or the death), taken (mean HP lost in a life), dealt (mean damage
  * dealt), eaten (mean HP food gave back in a life), bites ({ food id: the mean bites of it in a life }), short (the HP the last life
  * ended below full, by the life: food still owed for what was lost), killed (the share of lives the mob lost), attacks ({ player,
- * mob }: the mean attacks of a life on either side, hits or not), lives }.
+ * mob }: the mean attacks of a life on either side, hits or not), worst (the hardest blow the mob landed), hardest (the most HP one life cost), lives }.
+ * `tasks` (with `food`): [the kills of a slay task, ...]: the lives are those tasks' kills, one task after the
+ * other, each entered at full HP: the HP a task ends below full is not owed in food (`short` is 0) and is told as
+ * `rest`, by the life: what the account gets back for nothing before its next task (a successful skilling action
+ * gives 1 HP, rule combat.spirit).
  */
-export function fightOdds(game, sheet, { lives = 200, seed = 1, readings = PLAN, food = null } = {}) {
+export function fightOdds(game, sheet, { lives = 200, seed = 1, readings = PLAN, food = null, tasks = null } = {}) {
+  if (tasks && !food) throw new Error('fight: tasks are told with food');
+  if (tasks) lives = tasks.reduce((t, n) => t + n, 0);
+  const ends = new Set(); let rest = 0, worst = 0, hardest = 0;
+  if (tasks) { let at = 0; for (const n of tasks) ends.add(at += n); }
   let a = seed >>> 0;
   const own = () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return (((t ^ (t >>> 14)) >>> 0) + 0.5) / 4294967296; };
   const was = game.rollWith(own), out = { seconds: 0, taken: 0, dealt: 0, eaten: 0, bites: {}, killed: 0, attacks: { player: 0, mob: 0 }, lives };
@@ -153,18 +161,22 @@ export function fightOdds(game, sheet, { lives = 200, seed = 1, readings = PLAN,
       let mine = 0, theirs = 0;
       const anew = (side, k) => { a = (Math.imul(seed >>> 0, 0x9E3779B1) ^ Math.imul(i + 1, 0x85EBCA6B) ^ Math.imul(side * 1000003 + k + 1, 0xC2B2AE35)) >>> 0; };
       const player = { ...sheet.player, strike: (...args) => { anew(1, mine++); return sheet.player.strike(...args); } };
-      const mob = { ...sheet.mob, strike: (...args) => { anew(2, theirs++); return sheet.mob.strike(...args); } };
+      const mob = { ...sheet.mob, strike: (...args) => { anew(2, theirs++); const blow = sheet.mob.strike(...args); if (blow > worst) worst = blow; return blow; } };
       const life = mobLife({ G: game.G, player, mob, state, readings, food: eat || null });
       out.attacks.player += life.attacks.player; out.attacks.mob += life.attacks.mob;
+      if (life.taken > hardest) hardest = life.taken;
       out.seconds += life.seconds; out.taken += life.taken; out.dealt += life.hits.reduce((t, h) => t + h, 0); out.killed += life.killed ? 1 : 0;
       clock += life.seconds;
       if (life.died) state = fresh();
+      if (ends.has(i + 1)) { rest += sheet.maxHp - state.hp; state.hp = sheet.maxHp; }
     }
   } finally { game.rollWith(was); }
   for (const k of ['seconds', 'taken', 'dealt', 'eaten', 'killed']) out[k] /= lives;
   out.attacks.player /= lives; out.attacks.mob /= lives;
   for (const id of Object.keys(out.bites)) out.bites[id] /= lives;
-  out.short = food ? (sheet.maxHp - state.hp) / lives : 0;
+  out.short = food && !tasks ? (sheet.maxHp - state.hp) / lives : 0;
+  out.worst = worst; out.hardest = hardest; out.lives = lives;
+  if (tasks) out.rest = rest / lives;
   return out;
 }
 

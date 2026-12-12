@@ -302,6 +302,29 @@ test('fightOdds() with food: the lives follow one another as on a slay task, HP 
   assert.equal(hard.killed, 0);
 });
 
+test('fightOdds() with tasks: the lives are the kills of slay tasks, each entered at full HP; what a task ends below full is told as `rest` and is not owed in food; the hardest blow of the mob is told', () => {
+  let source = () => 0.99;
+  const g = { G: { SPIRIT_DRAIN_PER_HIT_TAKEN: 0, SPIRIT_DRAIN_PER_ATTACK: 0 }, rollWith(f) { const was = source; source = f; return was; } };
+  // (the fight of the test above: a life is 4 s and costs 12 HP of 40) fed late: a bite of 10 HP at 10 HP or less
+  const sheet = { player: { interval: 1, strike: () => 5 }, mob: { interval: 1, hp: 20, strike: () => 3 }, maxHp: 40, maxSpirit: 0 };
+  const food = { threshold: 0.25, maxWaste: 0.25, cooldown: 2, foods: [{ id: 'crab', heal: 10 }] };
+  // one task of two kills: 24 HP lost and none eaten back, 16 HP left is above the setting: all of it is had back after the task
+  const two = fightOdds(g, sheet, { tasks: [2], food });
+  assert.deepEqual([two.lives, two.killed, two.taken, two.eaten, two.bites, two.rest, two.short, two.worst], [2, 1, 12, 0, {}, 12, 0, 3]);
+  // tasks of 2, 3 and 5 kills: each starts at full HP whatever the one before left, and ends below full by what it
+  // lost and did not eat back: nothing else is owed
+  const t = fightOdds(g, sheet, { tasks: [2, 3, 5], food });
+  assert.deepEqual([t.lives, t.killed, t.taken, t.short, t.worst], [10, 1, 12, 0, 3]);
+  assert.ok(t.bites.crab > 0 && Math.abs(t.taken - (t.eaten + t.rest)) < 1e-9, JSON.stringify([t.eaten, t.rest]));
+  // (a task ends no lower than the setting less a blow, and no higher than full less its last life)
+  assert.ok(t.rest * 10 <= 3 * (40 - 10 + 3) && t.rest * 10 >= 24 + 2 * 12, 'rest ' + t.rest);
+  // the same kills as one run of lives, HP carried all the way, eat more: all but the HP the last life ended short by
+  const run = fightOdds(g, sheet, { lives: 10, food });
+  assert.ok(run.eaten > t.eaten && run.rest === undefined && Math.abs(run.taken - (run.eaten + run.short)) < 1e-9, JSON.stringify([run.eaten, run.short]));
+  // tasks are told with food: without it every life starts at full HP anyway
+  assert.throws(() => fightOdds(g, sheet, { tasks: [2] }), /tasks are told with food/);
+});
+
 test('Dual Wield as its text says (an extra strike): a hit has its chance to strike again for its share of a strike\'s damage; the extra strike rolls to hit and can strike again as often as its chain says', () => {
   const twin = { special: { id: 'dual_wield', trigger: 'onHit', requiresStyle: ['crush'], requiresWeapon: 'club', effect: 'extra_strike', params: { chance: 0.7, dmgMult: 0.5, chain: 1 } } };
   const fight = (blows, rolls, worn = { mainhand: 'club', special: 'twin' }) => {

@@ -12,8 +12,8 @@ import { PLAN } from '../sim/readings.js';
 import { hpAsked } from './plan.js';
 
 const HOUR = 3600;
-/** The share of lives an account has to win against a mob for its task to be taken (plan.js counts a mob as beaten by the same share). */
-const BEATEN = 0.95;
+/** The share of lives an account has to win against a mob for its task to be taken: all (plan.js BEATEN, the same). */
+const BEATEN = 1;
 const columnsOf = new WeakMap(), nodesOf = new WeakMap();
 const column = (plan, id) => (columnsOf.get(plan.model) || columnsOf.set(plan.model, new Map(plan.model.columns.map(c => [c.id, c]))).get(plan.model)).get(id);
 const node = (d, id) => (nodesOf.get(d.nodesData) || nodesOf.set(d.nodesData, new Map(d.nodesData.map(n => [n.id, n]))).get(d.nodesData)).get(id);

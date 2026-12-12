@@ -336,7 +336,7 @@ test('a wipe costs the host nothing but the food eaten (raid.wipe): measured on 
   // a dungeon's HP is its own and its deaths cost no gold: Steven's word of the same day
   const own = registered('raid.instance');
   assert.equal(own.status, 'steven');
-  assert.match(own.rule, /what it was before the run/);
+  assert.match(own.rule, /the host is at full HP/);
   assert.match(own.rule, /costs no gold/);
 });
 

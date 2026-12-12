@@ -158,4 +158,4 @@ export function capsOf(bonus, stock = () => 0) {
   return caps;
 }
 /** Things used whose worth is not passed back this way: Lucky slots and credits come with play, not from work chosen for them. */
-const NOT_PASSED = /^(slot|credit):/;
+const NOT_PASSED = /^(slot|credit):|^rest$/; // (nor the HP skilling gives back: it comes with whatever is done)

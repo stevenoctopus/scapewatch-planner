@@ -553,6 +553,68 @@ HP"): a plan's run always did, and the simulator's party now starts at its maxim
 stood. Not said by the rule: what becomes of spirit. The wipe read that day began at full HP, so it fits this
 rule and death.hp alike; a run entered below full HP would tell them apart (not read yet).
 
+A TRY WITH NO FOOD IS TOLD BY A THOUSAND RUNS (plan.js raidsOf BARE_RUNS). Twenty dry runs of a try that lasts 28 s
+told its Delve XP a second a tenth off, and where such a try is the plan's Delve XP the plan's hours are that
+figure: at all skills 30 a Feeble gem on the Copper Dagger measured as a LOSS of 1,009 h (1.158 XP a second
+against 1.189 before it in the Dire Dungeon; a thousand runs tell 1.085 against 1.078), and the builder took no
+gem. A thousand such runs take a third of a second. The runs on food and the runs that clear stay at twenty.
+
+HOW A SLAY FIGHT IS FED: AS LATE AS IS SAFE, ALWAYS; WITH THE HP THAT COMES BACK FOR NOTHING; OR BY DUNGEON RUNS
+(fight.js fightOdds `tasks`, `rest`, `worst`, `hardest`; plan.js fightOptions, wayOf, rates.rest / restMost /
+healSeconds; model.js `rest`, the feed columns). Until 11 December a fight was fed at the game's own auto-eat
+setting (at or below 75% of max HP), a kill owed food for every HP it cost, and nothing that gives HP back for
+nothing was counted. Steven that day: "the tool may let HP drop to the lowest safe HP amount. My assumption is
+that is the monster's max hit vs the character + 1. However, there may be special effects to where you want to
+eat higher from auto eat timing or extra damage etc, I am not sure."; "all slay tasks are entered at the HP you
+were at beforehand, not full HP"; "we don't ever want to die"; "auto-eat when we would die but don't over eat.
+This should be the eating method ALWAYS."
+1. FED AS LATE AS IS SAFE. Every way of feeding a fight (all the foods in the bag, or one food alone) is played
+   at its own setting: the lowest whole percent the game takes (5 to 100) that is no lower than the hardest blow
+   the mob landed in the lives played (his max hit + 1: HP above the hardest blow is alive after one) and at
+   which the account never dies in them, HP carried from life to life and task by task. A mob whose blows come
+   faster than bites, or a food that heals less than the blows between two bites, needs a higher setting and
+   gets it. Looked for from 5% up by fives (from the hardest blow where that is higher), then by ones under the
+   first safe one. The account's own waste setting is kept. Where no setting is safe the way is played at the
+   account's own setting and the mob is NOT BEATEN: a mob counts as beaten only where the account loses no life
+   to it in the lives played (plan.js BEATEN = 1; it was 0.95 with no price for a death. Steven, 11 December:
+   "Dying has a real cost", and "Never dies"). A dungeon's waves are reached as before, by 95% of its dry runs
+   (CLEARS): a wipe costs nothing.
+   Not proven safe: a row of blows the lives played did not hold can still kill, as it can at any setting.
+   The game's own 75% and the account's own setting are no ways of their own any more.
+2. THE HP THAT COMES BACK FOR NOTHING (`lean`, a way beside each of those; `rest`). A successful skilling action
+   gives 1 HP (PASSIVE_HP_REGEN, published; rule combat.spirit), and a dungeon run leaves its host at full HP
+   however it ends (rule raid.instance: after a wipe measured, after a clear Steven's word). A slay task is entered at the HP the account has: what came
+   back since the last one is HP its food need not heal. The most a task can take of it is what a task entered
+   at full HP ends below full by, told by playing slay tasks from full HP, one at a quarter and one at three
+   quarters of the range of sizes the queue rolls (the size taken as uniform, rule queue.quantityRoll as
+   planned). The way's time and food are those of the SAME lives as the way fed in full, less the food that
+   heals `rest`: told on the tasks' own lives instead, a way differed from another by the luck of other lives
+   (7% of the HP a Feeble Mushroom takes at all skills 20). The model: the way's meal uses `rest`; a skilling
+   action that works makes 1; a skilling task, a try or a run no more than a slay task leaves missing (the most
+   any mob's lean way leaves by the task, rates.restMost: HP given at full HP is lost; Steven, "We can't
+   overheal"); closed. Counted
+   over the whole plan with no order of tasks, so the hours are too FEW where slay tasks follow one another
+   (Steven, 11 December, lets it stand: "This is fine for the simulation"; the certificate of step 7 has to
+   count the order). A run made for its own sake giving back the max HP: confirmed by him the same day. Small tasks (the quantity lever) are not counted as more
+   entries.
+3. NO DUNGEON RUN IS STARTED TO HEAL OR TO SKIP A WAIT (rule raid.heal). Measured 11 December: a run started and
+   ended by its host leaves it at full HP (38 of 42 before, 42 after), takes 0.94 s by the two events the buttons
+   send, resets the mob of a fight under way (11 of 28 to 28 of 28), and, sent right after a kill, starts the
+   next fight 0.9 to 1.0 s after the kill against 6.8 to 7.2 s (six runs; the kill after it counts). Built into
+   the plan that day (a heal when low: all skills 20 at 814,833 h; a run after every kill: 691,619 h) and TAKEN
+   OUT the same day on Steven's ruling: "I don't think we should be building the dungeon quirks into the
+   rules/plan/route/simulator then. We should plan the simulator around the actual game rules; auto-eat at
+   lowest hp possible without dying, using skilling tasks to replenish hp, etc. The dungeon quirk can be an
+   additional gain built only into the automator". A run made for its own sake still leaves its host at full
+   HP (raid.instance), which the plan counts (`rest`).
+The fight picked for who asks for a fight's figures (fightOf) is the cheapest fed in full; the lean
+ways are among its `ways`, and the plan chooses and mixes. milestones.js leaves `rest` out of the worth it passes
+back (it comes with whatever is done). Measured, all skills 20 with a Copper Dagger, the plan: 1,034,355 h fed at
+75% (tries told by twenty runs); 983,516 h fed late with the HP that comes back (before a mob had to be beaten in every life). All skills 30:
+655,452 h, 629,241 h.
+Food by the kill at all 20, fed late: Feeble Acid Slime at 8% (3.2 HP against a hardest blow of 3), Feeble
+Mushroom at 33% (hardest blow 13).
+
 FIGHT POTIONS HAVE A PRICE (plan.js drinkAlways, potionsOf; chain.js step { drink, raidsOnly? }; model.js
 `potions`). An account that drinks a combat potion (sim.drinks: one a queue, the style's and the defensive one)
 has it in effect without end in its dry fights and runs, and a plan that counts what things take prices every

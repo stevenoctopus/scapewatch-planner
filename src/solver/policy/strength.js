@@ -15,7 +15,7 @@ import { xpBonus } from '../sim/xp.js';
 import { PLAN } from '../sim/readings.js';
 import { keeping } from '../sim/kept.js';
 import { registered } from '../rules/register.js';
-import { fightOf, masterLevel, raidFood, raidFoods, fortressOf, withoutRaidPotions, BEATEN } from './plan.js';
+import { fightOf, masterLevel, raidFood, raidFoods, fortressOf, withoutRaidPotions, BEATEN, CLEARS } from './plan.js';
 
 const SPLITS = [0.5, 0.25, 0.75, 0, 1];
 
@@ -134,7 +134,7 @@ export function clearFor(game, data, sim, raidId, { wearing = null, most = 5e6, 
 
 /**
  * What the account of `sim` needs to have Chaos Dungeon band `band` ('t1' … 'c7') as its own, by the plan's own
- * measure (plan.js planInput: nearly all, BEATEN, of its dry runs clear the wave before the band opens; the same
+ * measure (plan.js planInput: nearly all, CLEARS, of its dry runs clear the wave before the band opens; the same
  * runs as plan.js chaosOf, each to its wipe: stopped earlier, the runs after the first would roll otherwise). The first band opens with the dungeon: no damage. steps as
  * clearFor's (Slay 20 and Delve 20); the Tablet that opens the dungeon is not read here. Null when no more than
  * `most` damage does it. The account is left as it was.
@@ -144,7 +144,7 @@ export function bandFor(game, data, sim, band, { wearing = null, most = 5e6, wit
   if (!start) throw new Error('strength: no Chaos Dungeon band ' + band);
   const food = raidFood(game, sim), before = start - 1;
   // (potions drunk as needed are for the tiered dungeons: plan.js chaosOf plays without them)
-  const play = () => raidRuns(game, sim, raid.id, { runs, stock: food ? { [food]: 100000 } : null }).filter(r => r.clears.length >= before).length >= BEATEN * runs;
+  const play = () => raidRuns(game, sim, raid.id, { runs, stock: food ? { [food]: 100000 } : null }).filter(r => r.clears.length >= before).length >= CLEARS * runs;
   const beats = () => before < 1 || (sim.drinksNeeded ? withoutRaidPotions(sim, play) : play());
   return raidNeed(game, data, sim, raid, beats, { wearing, most, within, splits, readings });
 }

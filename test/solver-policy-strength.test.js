@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { strengthFor, clearFor, CLEARED, bandFor, fortressFor } from '../src/solver/policy/strength.js';
 import { orderPlan } from '../src/solver/policy/order.js';
-import { fightsOf, raidsOf, chaosOf, fortressOf, BEATEN } from '../src/solver/policy/plan.js';
+import { fightsOf, raidsOf, chaosOf, fortressOf, BEATEN, CLEARS } from '../src/solver/policy/plan.js';
 import { gameSim } from '../src/solver/sim/game.js';
 import { game, logData, logMissing } from './solver/game.js';
 
@@ -99,7 +99,7 @@ test('real game: what it takes to have a Chaos Dungeon band as the account\'s ow
   sim.touch();
   sim.book.owned.add(sim.chaosKey);
   const runs = chaosOf(g, data, sim).runs;
-  assert.ok(runs.filter(r => r.clears.length >= 40).length >= BEATEN * runs.length, runs.map(r => r.clears.length).join());
+  assert.ok(runs.filter(r => r.clears.length >= 40).length >= CLEARS * runs.length, runs.map(r => r.clears.length).join());
   assert.equal(bandFor(g, data, sim, 't3').damage, 0);
 });
 

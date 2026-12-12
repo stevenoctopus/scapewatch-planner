@@ -371,7 +371,7 @@ test('clones share the host\'s potions and food: every member\'s attack takes a 
   assert.deepEqual(d.activePotions.melee, []);
   assert.deepEqual(blows.potion.slice(0, 4), [2, 2, 2, 0]); // the potion's three attacks, whoever made them
   assert.ok(r.bites > 1 && sim.eaten === r.bites && sim.items.get('shrimp') === 10 - r.bites, JSON.stringify([r.bites, sim.eaten, sim.items.get('shrimp')])); // every member's bite is one of the host's shrimp
-  assert.equal(sim.vitals.hp, 10); // (a dungeon's HP is its own: after the run the host's is what it was before it, raid.instance)
+  assert.equal(sim.vitals.hp, 20); // (a dungeon's HP is its own, and a run leaves its host at full HP: raid.instance)
 });
 
 test('a wipe: no clear, no rolls, no common; the damage dealt keeps its Delve XP and the host pays no gold and no reroll credits', () => {
@@ -409,7 +409,7 @@ test('a resurrect worn serves each member once a run: a party that would be wipe
   assert.deepEqual([r.completed, r.wiped, r.seconds, r.risen], [false, true, 100, 5]);
 });
 
-test('a member out of HP comes back for the next wave; a host who died gets no common, pays no gold and has the HP it had before the run', () => {
+test('a member out of HP comes back for the next wave; a host who died gets no common, pays no gold and is at full HP after the run', () => {
   // every pick takes the first one standing: the mobs go for the host; weak blows in the first wave, deadly ones after it
   let sim = null;
   const blows = { shift: () => (sim.clock > 0 ? 50 : 1) };
@@ -419,7 +419,7 @@ test('a member out of HP comes back for the next wave; a host who died gets no c
   // wave 1: one slime falls at 6 s, the other kills the host at 10 s and falls at 15 s. Then 14 s, and the host is back.
   // corrupted wave and boss wave: 3 s each, every blow a kill.
   assert.deepEqual([r.completed, r.wiped, r.waves, r.seconds], [true, false, 3, 15 + 14 + 3 + 14 + 3]);
-  assert.equal(sim.vitals.hp, 20); // the HP it had before the run (raid.instance), not the 1 HP it came back with for the next wave (the plan's side of raid.death)
+  assert.equal(sim.vitals.hp, sim.d.getEffectiveMaxHP()); // full after a run (raid.instance), not the 1 HP it came back with for the next wave (the plan's side of raid.death)
   assert.ok(r.damage >= 14 + 16, 'the host fought on after coming back: ' + r.damage);
   assert.ok(sim.account.skills.delve.xp >= 100, 'standing at the end: the clear\'s Delve XP');
   assert.equal(sim.items.get('copper_ore'), undefined);
@@ -613,12 +613,12 @@ test('a Chaos Dungeon run: wave after wave as the rule makes them until the wave
 test('a member out of HP in the Chaos Dungeon is out for the rest of the run and earns no specials; a wipe ends the run with what it earned', () => {
   // every pick is the first standing: the first slime's blow of 100 takes the host out at 2 s
   const sim = makeChaos({ uniform: seq(0), blows: tens(60), mobBlows: [100], speed: 2 });
-  const hpBefore = sim.vitals.hp, r = sim.raid('chaos', { until: 2 });
+  const r = sim.raid('chaos', { until: 2 });
   // wave 1: four members: four slimes at 3 s, the fifth at 6 s. Then 14 s. Wave 2 the same, without the host.
   assert.deepEqual([r.seconds, r.waves, r.wiped, r.damage, r.died], [6 + 14 + 6, 2, false, 0, 1]);
   assert.deepEqual([...r.entries].sort(), ['raid_chaos/milestone/glyph', 'raid_chaos/milestone/tablet']); // no special: the host was down for every kill of wave 2
   assert.deepEqual(r.clears.map(c => c.kills), [0, 0]);
-  assert.equal(sim.vitals.hp, hpBefore); // the HP it had before the run (raid.instance)
+  assert.equal(sim.vitals.hp, sim.d.getEffectiveMaxHP()); // full after a run (raid.instance)
   // what a run reset at a wave leaves the host short of full HP (`short`): nothing for a host that is down, who comes back full
   assert.deepEqual(r.clears.map(c => c.short), [0, 0]);
   {

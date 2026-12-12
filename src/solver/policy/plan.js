@@ -519,8 +519,14 @@ function walksOf(game, sim, rates, fights, { order = true, nodes: asked = null, 
   return out;
 }
 
-/** The share of lives an account has to win against a mob for the mob to count as beaten. */
-export const BEATEN = 0.95;
+/**
+ * The share of lives an account has to win against a mob for the mob to count as beaten: all of them. Steven,
+ * 2026-12-11: "we don't ever want to die"; "Dying has a real cost"; asked whether a mob counts as beaten only if the
+ * character never dies to it in the lives played: "Never dies". (It was 0.95 until then, with no price for a death.)
+ */
+export const BEATEN = 1;
+/** The share of a dungeon's dry runs that have to clear a wave for the account to count as reaching it (a wipe costs nothing: raid.wipe). */
+export const CLEARS = 0.95;
 
 const healOf = (game, d) => { const tips = game.newTooltips(d), bonus = tips._computeHealBonus(), mult = tips._computeFoodHealMult(); return item => Math.floor((item.healHP + bonus) * mult + 1e-9); };
 
@@ -709,18 +715,87 @@ export function fightOptions(game, data, sim, e, { food = fightFood(game, sim), 
   const own = { threshold: food.threshold, maxWaste: food.maxWaste }, perHp = f => (f.seconds || 0) / f.heal;
   // (alone: the food cheapest to make per HP and every food that heals more; one that heals less is dearer and bites smaller)
   const least = priced ? food.foods.reduce((a, b) => (perHp(b) < perHp(a) - 1e-12 ? b : a)) : null, alone = priced ? food.foods.filter(f => f.heal >= least.heal) : [];
-  const ways = [{ foods: food.foods, eat: own }, ...(food.settings || [own]).flatMap(eat => alone.map(f => ({ foods: [f], eat })))];
   // (the odds are kept while the account fights as it did: what its food takes to make moves the choice, not the fight)
   const store = keptAt(fightsKept, sim, fightStamp(sim, readings), () => new Map());
-  return ways.map(({ foods, eat }) => {
+  const shaped = (o, foods, eat, fed, more = {}) => {
+    const making = Object.entries(fed).reduce((t, [id, n]) => t + n * (foods.find(f => f.id === id).seconds || 0), 0);
+    return { ...o, carried: foods.map(f => f.id), eat, fed, cost: o.killed > 0 ? (o.seconds + making) / o.killed : Infinity, node: e.nodeId, skills: sheet.skills, potionStyle: sheet.potionStyle, ...(shots ? { shots } : {}), ...more };
+  };
+  const keeps = 1 - (food.saver || 0), full = sheet.maxHp, at = p => ({ threshold: p / 100, maxWaste: own.maxWaste });
+  // (the lives of a fight fed `foods` at the setting `eat`, HP carried from life to life; `fed`: the bites that use
+  // up a food, with the HP the lives ended short by owed in the food cheapest per HP)
+  const fedBy = (foods, eat) => {
     const key = [e.taskId, foods.map(f => f.id + ':' + f.heal).join(','), eat.threshold, eat.maxWaste, food.cooldown].join('|');
     const o = store.get(key) || store.set(key, fightOdds(game, sheet, { lives: 100, readings, food: { ...food, ...eat, foods } })).get(key);
-    const fed = Object.fromEntries(Object.entries(o.bites).map(([id, n]) => [id, n * (1 - (food.saver || 0))]));
-    if (o.short > 0 && foods.length) { const top = foods.reduce((a, b) => (perHp(b) < perHp(a) ? b : a)); fed[top.id] = (fed[top.id] || 0) + o.short / top.heal * (1 - (food.saver || 0)); }
-    const making = Object.entries(fed).reduce((t, [id, n]) => t + n * (foods.find(f => f.id === id).seconds || 0), 0);
-    return { ...o, carried: foods.map(f => f.id), eat, fed, cost: o.killed > 0 ? (o.seconds + making) / o.killed : Infinity, node: e.nodeId, skills: sheet.skills, potionStyle: sheet.potionStyle, ...(shots ? { shots } : {}) };
-  });
+    const fed = Object.fromEntries(Object.entries(o.bites).map(([id, n]) => [id, n * keeps]));
+    const top = foods.length ? foods.reduce((x, y) => (perHp(y) < perHp(x) ? y : x)) : null;
+    if (o.short > 0 && top) fed[top.id] = (fed[top.id] || 0) + o.short / top.heal * keeps;
+    return { o, fed, top };
+  };
+  // (the same fight as slay tasks of the sizes the queue rolls, LATE_SIZES of its range, each entered at full HP:
+  // what a task can end below full by, `rest`)
+  const range = sim.queue && sim.queue.sizeRange ? sim.queue.sizeRange('mob:' + e.taskId) : null;
+  const tasks = range ? LATE_SIZES.map(q => Math.round(range.min + q * (range.max - range.min))) : null;
+  const asTasks = (foods, p) => {
+    const key = [e.taskId, 'tasks', tasks.join(','), foods.map(f => f.id + ':' + f.heal).join(','), p, own.maxWaste, food.cooldown].join('|');
+    return store.get(key) || store.set(key, fightOdds(game, sheet, { tasks, readings, food: { ...food, ...at(p), foods } })).get(key);
+  };
+  // FED AS LATE AS IS SAFE, ALWAYS (Steven, 11 December: "auto-eat when we would die but don't over eat. This
+  // should be the eating method ALWAYS"; "the lowest safe HP amount. My assumption is that is the monster's max hit
+  // vs the character + 1. However, there may be special effects to where you want to eat higher from auto eat
+  // timing or extra damage"; "we don't ever want to die"). The setting of a food: the lowest whole percent the
+  // game takes (from LATE_LEAST) that is no lower than the hardest blow the mob landed in the lives played (HP above
+  // the hardest blow is alive after one) and at which the account never dies in them, HP carried from life to life
+  // and task by task. A mob whose blows come faster than bites, or a food that heals less than the blows between two
+  // bites, needs a higher setting and gets it. Looked for from the least up by fives (from the hardest blow where
+  // that is higher), then by ones under the first safe one. Null where no setting is safe.
+  const late = foods => {
+    let worst = 0;
+    const safe = p => {
+      const o = fedBy(foods, at(p)).o;
+      worst = Math.max(worst, o.worst);
+      if (o.killed < 1 || p / 100 * full < worst - 1e-9) return false;
+      if (!tasks) return true;
+      const t = asTasks(foods, p);
+      worst = Math.max(worst, t.worst);
+      return t.killed === 1 && p / 100 * full >= worst - 1e-9;
+    };
+    let p = LATE_LEAST, from = p;
+    while (!safe(p)) {
+      if (p >= 100) return null;
+      from = p; p = Math.min(100, Math.max(p + 5, Math.ceil(worst / full * 100 - 1e-9)));
+    }
+    for (let q = from + 1; q < p; q++) if (safe(q)) return q;
+    return p;
+  };
+  // The ways: each food set at its own late setting (at the account's own setting where none is safe: the mob is
+  // then beaten or not by the share of lives it loses, BEATEN). And each once more as the HP comes back for nothing
+  // (`lean`): a slay task is entered at the HP the account has, and what skilling gave back since the last one is
+  // HP its food need not heal: 1 HP a skilling action that works (rule combat.spirit), up to what a task entered at
+  // full HP ends below full by (`rest`, by the life, told by the tasks). Its time and food are those of the same
+  // lives, less the food that heals `rest`: the plan asks that many such actions of itself, and mixes the two ways
+  // where its skilling gives back less.
+  const sets = food.foods.length ? [...new Map([food.foods, ...alone.map(f => [f])].map(set => [set.map(f => f.id).join(), set])).values()] : [[]];
+  const out = [], leans = [];
+  for (const foods of sets) {
+    const p = foods.length ? late(foods) : null, eat = p === null ? own : at(p), { o, fed, top } = fedBy(foods, eat);
+    out.push(shaped(o, foods, eat, fed));
+    if (p === null || !tasks) continue;
+    // (no more had back than the food of these lives heals)
+    const rest = Math.min(asTasks(foods, p).rest, keeps > 0 ? (fed[top.id] || 0) * top.heal / keeps : 0);
+    if (rest > 0) leans.push(shaped(o, foods, eat, { ...fed, [top.id]: Math.max(0, fed[top.id] - rest / top.heal * keeps) }, { lean: true, rest, restTask: rest * tasks.reduce((t, n) => t + n, 0) / tasks.length }));
+  }
+  // (no dungeon run is started to heal or to cut the wait for the next mob: rule raid.heal, the Automator's own gain)
+  return [...out, ...leans];
 }
+/**
+ * The most HP one skilling task, or one dungeon run, can give back that a slay task's food need not heal: no more
+ * than a slay task leaves the account below full HP (HP given at full HP is lost: Steven, 2026-12-11, "We can't
+ * overheal"), so the most any mob's lean way leaves by the task (`restTask`), and never more than the max HP.
+ * Whatever is done between two slay tasks gives back no more than the first of them left missing.
+ */
+const restMost = (full, mobs) => Math.min(full, Math.max(0, ...Object.values(mobs).flatMap(m => [m, ...(m.ways || [])]).map(w => w.restTask || 0)));
+const LATE_SIZES = [0.25, 0.75], LATE_LEAST = 5; // (the game's setting goes from 5% to 100%: rule food.autoEat)
 
 /**
  * fightsOf's odds against the mob of one encounter `e`, whether or not the account can be sent to it; food:
@@ -728,7 +803,8 @@ export function fightOptions(game, data, sim, e, { food = fightFood(game, sim), 
  * pickFight): the tool puts that food in the bag before the task.
  */
 export function fightOf(game, data, sim, e, { food = fightFood(game, sim), readings = PLAN } = {}) {
-  const options = fightOptions(game, data, sim, e, { food, readings }), pick = options[pickFight(options)];
+  // (the lean way is never the one picked: who asks for a fight's figures asks for the fight fed in full)
+  const options = fightOptions(game, data, sim, e, { food, readings }), pick = options[pickFight(options.filter(o => !o.lean))];
   // (`ways`: every way of feeding it that beats the mob, the one picked first: the plan chooses among them)
   return { ...pick, ways: [pick, ...options.filter(o => o !== pick && o.killed >= BEATEN)] };
 }
@@ -753,6 +829,7 @@ const raidsKept = new WeakMap(); // sim → Map(stamp and runs → odds): the dr
  * made yet). Kept while nothing they hang on changes: levels, gear, potions, the kinds of food and ammo held, and
  * what the account owns (unlocks, pets, capes, the number of log entries).
  */
+const BARE_RUNS = 1000;
 export function raidsOf(game, data, sim, { runs = 20 } = {}) {
   const d = sim.d, level = skill => sim.account.skills[skill] ? sim.account.skills[skill].level : 1;
   const foods = raidFoods(game, sim), eats = raidEats(game, sim);
@@ -776,7 +853,13 @@ export function raidsOf(game, data, sim, { runs = 20 } = {}) {
     // (`ways`: every way tried that clears, the one picked first: the plan chooses among them)
     // (`bare`: the runs with no food at all and no potion, where there is a food to try on and none of them clears:
     // a try that uses nothing. A run that ends costs the host nothing, rules raid.wipe and raid.instance)
-    const bare = foods.length ? (sim.drinksNeeded ? withoutRaidPotions(sim, none)[0] : nones[0]) : null;
+    // (told by many more runs than the others, BARE_RUNS: such a try is short, a tenth of a fed one's time, and
+    // where it is the plan's Delve XP the plan's hours are its XP a second. By twenty runs that came out a tenth
+    // off, and a Feeble gem on the weapon looked like a loss: 1.158 XP a second against 1.189 before it in the
+    // Dire Dungeon at all skills 30, where a thousand runs tell 1.085 against 1.078)
+    const few = foods.length ? (sim.drinksNeeded ? withoutRaidPotions(sim, none)[0] : nones[0]) : null;
+    const many = () => raidOptions(game, data, sim, r.id, { runs: BARE_RUNS, foods: [], eats: eats.slice(0, 1) });
+    const bare = few && few.cleared === 0 && few.xp > 0 ? { ...(sim.drinksNeeded ? withoutRaidPotions(sim, many)[0] : many()[0]), cleared: 0 } : few;
     odds[r.id] = { ...(pick.cleared > 0 ? { ...pick, ways: [pick, ...tried.filter(o => o !== pick && o.cleared > 0)] } : pick), ...(bare && bare.cleared === 0 && bare.xp > 0 ? { bare } : {}) };
   }
   return odds;
@@ -1228,7 +1311,7 @@ export function currentRates(game, data, sim, readings = PLAN, { walk = true, or
   // arrows or missiles)
   const styles = styleLoadouts(game, sim).map((s, i) => ({ ...s, fights: i ? withLoadout(sim, s.loadout, () => fightsOf(game, data, sim, readings)) : fights }));
   for (const s of styles) s.skills = Object.values(s.fights).map(f => f.skills).find(Boolean) || null;
-  const wayOf = (o, family) => ({ seconds: o.seconds / o.killed, food: Object.fromEntries(Object.entries(o.fed).map(([item, n]) => [item, n / o.killed])), eat: o.eat, carried: o.carried, family,
+  const wayOf = (o, family) => ({ seconds: o.seconds / o.killed, food: Object.fromEntries(Object.entries(o.fed).map(([item, n]) => [item, n / o.killed])), eat: o.eat, carried: o.carried, family, ...(o.lean ? { lean: true, rest: o.rest / o.killed, restTask: o.restTask } : {}),
     ...(o.shots ? { ammo: { [o.shots.item]: o.attacks.player * o.shots.each / o.killed } } : {}), ...(inFights ? drunk({ [o.potionStyle]: o.attacks.player, defensive: o.attacks.mob }, o.killed) : {}) });
   for (const id of new Set(styles.flatMap(s => Object.keys(s.fights)))) {
     const sides = styles.map(s => [s.family, s.fights[id]]).filter(([, o]) => o && o.killed >= BEATEN);
@@ -1267,7 +1350,7 @@ export function currentRates(game, data, sim, readings = PLAN, { walk = true, or
   if (sim.raidHp) for (const r of data.raids || []) if (!r.endless && r.bossWave) raidXp[r.id] = sim.raidHp(r.id) * (G.RAID_DELVE_XP_TIER_MULT[r.id] || 0) * (1 + bonus('delve')) + (G.RAID_DELVE_COMPLETION_XP[r.id] || 0);
   const speed = walkSpeed(d, G, modules), pixelsPerSecond = speed.base * (1 + speed.bonus);
   const walked = sim.clock >= 3600 ? sim.walked.seconds / sim.clock : 0.5;
-  const rates = { ...best, skilling, activity, taskSize, styles: styles.map(x => ({ family: x.family, loadout: x.loadout, skills: x.skills })), slaySize: sim.queue.sizeRange('mob:' + data.encounters.find(e => e.isSlay).taskId), slay, xpBonus: bonus, bag: bagSlots(d, G), fights, mobs, food, hp, foodHeld, raidOdds: dungeons, raids, raidTries, raidXp,
+  const rates = { ...best, rest: G.PASSIVE_HP_REGEN || 0, restMost: restMost(d.getEffectiveMaxHP(), mobs), skilling, activity, taskSize, styles: styles.map(x => ({ family: x.family, loadout: x.loadout, skills: x.skills })), slaySize: sim.queue.sizeRange('mob:' + data.encounters.find(e => e.isSlay).taskId), slay, xpBonus: bonus, bag: bagSlots(d, G), fights, mobs, food, hp, foodHeld, raidOdds: dungeons, raids, raidTries, raidXp,
     walk: { ...best.walk, bonus: speed.bonus, pixelsPerSecond }, walkXpPerHour: walked * pixelsPerSecond * 3600 / G.VIGOR_XP_PER_PIXELS * (1 + bonus('vigor')),
     offTask: false, optimistic: ['combat', 'raids'] };
   // the Barter panel as the account has it today: none below the level that opens it, then the XP of a panel
@@ -1617,7 +1700,7 @@ export function planInput(game, data, sim, { readings = PLAN, only = null, now =
     }
   }
   // the Chaos Dungeon: a kind of run for each wave it can be reset at (chaosFigures). A band is the account's own
-  // (`sole`: had by its own runs alone, at their pace) where nearly all its runs (BEATEN, as a mob is beaten) clear
+  // (`sole`: had by its own runs alone, at their pace) where nearly all its runs (CLEARS) clear
   // the wave before the band opens; a band it does not reach so is had the cheaper way of its runs and the
   // floor's, and a wave no run reaches stays at the floor's figure. `reach` (the builder's measure) holds the
   // bands to the ones the plan before had as its own (heldReach): the day a band becomes the account's own, its
@@ -1627,7 +1710,7 @@ export function planInput(game, data, sim, { readings = PLAN, only = null, now =
     const starts = registered('chaos.specialCurve').value.start, played = c.runs.length;
     // (a band it once had as its own, `had`, stays so while any run of today still plays in it)
     const plays = b => c.runs.filter(r => r.clears.length >= starts[b] - 1).length, once = (had && had.bands) || [];
-    cd.sole = Object.keys(starts).filter(b => (plays(b) >= BEATEN * played || (plays(b) > 0 && once.includes(b))) && (!reach || (reach.bands || []).includes(b)));
+    cd.sole = Object.keys(starts).filter(b => (plays(b) >= CLEARS * played || (plays(b) > 0 && once.includes(b))) && (!reach || (reach.bands || []).includes(b)));
     const curve = registered('chaos.specialCurve').value, timedWave = w => ofChaos(w) && !!w.feat && w.feat.wave !== undefined && w.feat.underMs !== undefined;
     const glyphs = sim.log.entries.flatMap(e => (e.need.ways || []).filter(timedWave).map(w => ({ wave: w.feat.wave, underMs: w.feat.underMs })));
     // (a kind for each food the runs were played on, chaosOf's `ways`: the first way's by its wave alone, the others' with `#food`)

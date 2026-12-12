@@ -898,7 +898,6 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
       changed.delete(loadout); fought = loadout;
       const potionsOn = !!d.activePotions && !(d.combatPotionUse && d.combatPotionUse.raid === false);
       // (a dungeon's HP is its own, raid.instance: a run starts at full HP wherever the host stands, and when it ends the host's HP is what it was)
-      const hpBefore = sim.vitals.hp;
       const party = Array.from({ length: partySize }, () => ({ hp: d.getEffectiveMaxHP(), spirit: sim.vitals.spirit, biteReady: sim.vitals.biteReady, vengeReady: sim.vitals.vengeReady }));
       const gap = waveGap(G, almsRespawnCut(d, G), clones);
       // the waves: a tiered dungeon's are listed; the Chaos Dungeon's are made as rule chaos.waves is read, one after
@@ -1006,12 +1005,13 @@ export function newSim({ G, d, skills, xpTable, activities, entries, total = ent
         if (commons.length && !host.died) keep(commons[Math.min(commons.length - 1, Math.floor(uniform() * commons.length))].itemId, readings['raid.commons']);
       }
       // each time the host ran out of HP: a death's gold where raid.death is read so (it is not: raid.instance).
-      // When the run ends, wiped or cleared, the host's HP is what it was before the run (raid.instance, Steven's
-      // word; one wipe read at full HP before and after, raid.wipe); a host down at the end is back with full
-      // spirit (death.hp). The account stays where it was.
+      // When the run ends by a wipe the host is at full HP, whatever it had before the run (raid.wipe, measured:
+      // entered at 27 of 42, at 42 of 42 after the wipe). After a clear it is full too
+      // (raid.instance, Steven's word; not read). A host down at the end is back with full spirit (death.hp).
+      // The account stays where it was.
       for (let i = 0; i < (host.died || 0); i++) raidDeath(death.gold);
       if (host.dead) sim.vitals.spirit = d.getEffectiveMaxSpirit();
-      sim.vitals.hp = hpBefore;
+      sim.vitals.hp = d.getEffectiveMaxHP();
       questEvent({ type: 'raid', raidId: raid.id, completed: out.completed, waves: out.waves });
       return out;
     },

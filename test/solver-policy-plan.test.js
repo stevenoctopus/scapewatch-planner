@@ -2,6 +2,7 @@
 // has today in place of the best the game ever allows. An estimate for the policy to steer by, not a proof.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { registered } from '../src/solver/rules/register.js';
 import { fightFood, fightOptions, fightOf, pickFight, raidFoods, raidOptions, raidsOf, raidEats } from '../src/solver/policy/plan.js';
 import { panelPriced } from '../src/solver/policy/plan.js';
 import { currentRates, activityRates, planOf, planInput, planner, drinkAlways, fightsOf, fortressOf, fortressFigures, chaosOf, chaosFigures, heldReach, taskWalk, optionShares, rowChance, leverFocus, planRows, tasksBySkill, nearestShare, nodeFocus, pipFocus, nodeCredits, smallLevers, BEATEN, farHours } from '../src/solver/policy/plan.js';
@@ -379,7 +380,9 @@ test('real game: an account\'s own fights and food in its rates: the odds agains
   const plan = planOf(g, data, sim), kill = plan.model.columns.find(c => c.id === 'kill:feeble_rage_slime');
   // the kill eats the food the fight was played on, by its bites (the HP at hand is no food made)
   assert.ok(rage.food.shrimp > 0 && rage.food.shrimp * 6 >= rage.taken * 0.5, JSON.stringify(rage));
-  assert.ok(kill.hours * 3600 >= rage.seconds && kill.uses['food:shrimp'] >= rage.food.shrimp && kill.uses.hp === undefined, JSON.stringify([kill.hours * 3600, kill.uses]));
+  // (by a meal: the fight fed in full, or with the HP skilling gives back not fed)
+  const fedWay = plan.model.columns.find(c => c.id === 'feed:feeble_rage_slime:0');
+  assert.ok(kill.hours * 3600 >= rage.seconds && kill.uses['meal:feeble_rage_slime'] >= 1 && fedWay.uses['food:shrimp'] >= rage.food.shrimp - 1e-9 && kill.uses.hp === undefined, JSON.stringify([kill.hours * 3600, kill.uses, fedWay.uses]));
   // the shrimps held are food at hand
   assert.equal(plan.model.resources['food:shrimp'].free, 10);
   // a kill on its task pays the loot rolls the simulator plays (one by rule slay.taskLoot, and no
@@ -1286,7 +1289,7 @@ test('real game: a plan counts the steps of the scrolls it finishes: a walk of i
 
 test('pickFight: of the ways a fight can be fed, the cheapest that still beats the mob; when none beats it, the one that wins most', () => {
   // (killed: the share of lives won; cost: seconds a kill, its food's making with it)
-  assert.equal(pickFight([{ killed: 1, cost: 30 }, { killed: 0.96, cost: 20 }, { killed: 0.9, cost: 5 }]), 1);
+  assert.equal(pickFight([{ killed: 1, cost: 30 }, { killed: 1, cost: 20 }, { killed: 0.96, cost: 5 }]), 1); // (beaten: no life lost, BEATEN)
   assert.equal(pickFight([{ killed: 1, cost: 30 }, { killed: 1, cost: 30 }]), 0); // the first of two alike
   assert.equal(pickFight([{ killed: 0.5, cost: 1 }, { killed: 0.9, cost: 50 }, { killed: 0.9, cost: 60 }]), 1);
   assert.equal(pickFight([{ killed: BEATEN, cost: 9 }, { killed: 1, cost: 10 }]), 0); // at the mark is beaten
@@ -1308,25 +1311,41 @@ test('real game: a fight can be fed several ways, each with its own time and bit
   // the ways to feed a fight: all the foods in the bag (auto-eat picks among them), or one food alone, of the one
   // cheapest to make per HP (lobster here) and those that heal more; each costs its seconds and the making of its
   // bites, by the kill
-  const e = data.encounters.find(e => e.taskId === 'dire_imp'), options = fightOptions(g, data, sim, e, { food });
+  const e = data.encounters.find(e => e.taskId === 'dire_imp'), every = fightOptions(g, data, sim, e, { food }), options = every.filter(o => !o.lean);
   const perHpOf = f => f.seconds / f.heal, least = food.foods.reduce((a, b) => (perHpOf(b) < perHpOf(a) ? b : a));
   assert.equal(least.id, 'lobster');
   assert.deepEqual(options.map(o => o.carried.join()), ['shrimp,perch,crab,lobster,squid,octopus', 'lobster', 'squid', 'octopus']);
   // (asked again, the odds are the ones kept: the same figures while the account fights as it did)
-  assert.deepEqual(fightOptions(g, data, sim, e, { food }).map(o => [o.killed, o.seconds, o.bites]), options.map(o => [o.killed, o.seconds, o.bites]));
+  assert.deepEqual(fightOptions(g, data, sim, e, { food }).map(o => [o.killed, o.seconds, o.bites]), every.map(o => [o.killed, o.seconds, o.bites]));
   const secs = id => food.foods.find(x => x.id === id).seconds;
   // (`fed`: the bites that use up a food, with the HP the lives ended short by owed in the food cheapest per HP)
   for (const o of options) {
     const perHp = id => secs(id) / food.foods.find(x => x.id === id).heal, top = o.carried.reduce((a, b) => (perHp(b) < perHp(a) ? b : a));
     for (const id of o.carried) near(o.fed[id] || 0, ((o.bites[id] || 0) + (id === top ? o.short / food.foods.find(x => x.id === id).heal : 0)) * (1 - food.saver));
     near(o.cost, (o.seconds + Object.entries(o.fed).reduce((t, [id, n]) => t + n * secs(id), 0)) / o.killed);
-    assert.deepEqual(o.eat, { threshold: 0.75, maxWaste: 0.25 }); // (the account's own setting is the game's: one setting)
+    // FED AS LATE AS IS SAFE: a whole percent under the game's 75%, no lower than the hardest blow the mob landed,
+    // and the account never dies in the lives played; the account's own waste setting is kept
+    const p = o.eat.threshold * 100;
+    assert.ok(o.eat.maxWaste === 0.25 && p >= 5 && p < 75 && Math.abs(p - Math.round(p)) < 1e-9 && o.eat.threshold * sim.d.getEffectiveMaxHP() >= o.worst - 1e-9 && o.worst > 0 && o.killed === 1, JSON.stringify([o.eat, o.worst, o.killed]));
   }
   // the fight picked is the cheapest of those that beat the mob, by what its food takes to make on its own; with
   // it come all the ways that beat the mob, the pick first: the plan chooses among them
-  const fight = fightOf(g, data, sim, e, { food }), beat = options.filter(o => o.killed >= BEATEN);
-  near(fight.cost, Math.min(...beat.map(o => o.cost)));
-  assert.ok(fight.killed >= BEATEN && beat.length > 1);
+  // THE LEAN WAYS, one for each of them: the same lives at the same setting, with the HP that comes back for nothing
+  // (`rest`, by the life: 1 HP a skilling action that works) not fed: at most what a slay task entered at full HP
+  // ends below full by, so no more than the max HP for each task of the least size
+  const leans = every.filter(o => o.lean), full = sim.d.getEffectiveMaxHP(), foodOf = id => food.foods.find(x => x.id === id);
+  assert.deepEqual(leans.map(o => o.carried.join()), options.map(o => o.carried.join()));
+  leans.forEach((lean, i) => {
+    const o = options[i], perHp = id => secs(id) / foodOf(id).heal, top = o.carried.reduce((x, y) => (perHp(y) < perHp(x) ? y : x));
+    assert.deepEqual([lean.eat, lean.seconds, lean.bites, lean.killed], [o.eat, o.seconds, o.bites, o.killed]);
+    assert.ok(lean.rest > 0 && lean.rest <= full / sim.queue.sizeRange('mob:dire_imp').min, 'rest ' + lean.rest);
+    for (const id of o.carried) near(lean.fed[id] || 0, (o.fed[id] || 0) - (id === top ? lean.rest / foodOf(id).heal * (1 - food.saver) : 0));
+  });
+  assert.equal(every.length, options.length + leans.length); // (no way heals by a dungeon run: rule raid.heal is the Automator's)
+  // the fight picked is never a lean or a healed way (who asks for a fight asks for it fed in full); they are among its ways
+  const fight = fightOf(g, data, sim, e, { food }), beat = every.filter(o => o.killed >= BEATEN);
+  near(fight.cost, Math.min(...options.filter(o => o.killed >= BEATEN).map(o => o.cost)));
+  assert.ok(fight.killed >= BEATEN && beat.length > 1 && !fight.lean && fight.ways.filter(w => w.lean).length === leans.length);
   assert.deepEqual([fight.ways.length, fight.ways[0].carried, fight.ways[0].cost], [beat.length, fight.carried, fight.cost]);
   assert.deepEqual(fight.ways.map(w => w.carried.join()).sort(), beat.map(o => o.carried.join()).sort());
   // the rates of the plan: a kill's food is the bites of a life by the kill, less the bites the Food Saver gives free
@@ -1346,26 +1365,37 @@ test('real game: a fight can be fed several ways, each with its own time and bit
   assert.ok(Object.keys(kill.uses).every(res => !res.startsWith('item:')), JSON.stringify(kill.uses));
   own.ways.forEach((w, i) => {
     const feed = model.columns.find(c => c.id === 'feed:dire_imp:' + i);
-    near(feed.hours * 3600, w.seconds - own.seconds);
     assert.equal(feed.makes['meal:dire_imp'], 1);
-    assert.deepEqual(Object.keys(feed.uses).sort(), Object.keys(w.food).map(id => 'item:' + id).sort());
+    assert.deepEqual(Object.keys(feed.uses || {}).sort(), [...Object.keys(w.food).map(id => 'item:' + id), ...(w.lean ? ['rest'] : [])].sort());
     for (const [id, n] of Object.entries(w.food)) near(feed.uses['item:' + id], n);
+  });
+  // a lean way's meal asks the HP it leaves to be had back (`rest`), which every skilling action that works makes one
+  // of (rates.rest, the game's PASSIVE_HP_REGEN), a task no more than the max HP (rates.restMost): closed, so no more
+  // is had back than such actions give
+  const fishing = model.columns.find(c => c.id === 'do:fish/raw_shrimp');
+  // (no more than a slay task leaves missing: HP given at full HP is lost, so the cap is the most any mob's lean way leaves by the task)
+  const cap = Math.max(...Object.values(rates.mobs).flatMap(m => [m, ...(m.ways || [])]).map(w => w.restTask || 0));
+  assert.ok(cap > 0 && cap <= full && own.ways.some(w => w.lean && w.restTask > 0 && w.restTask <= cap));
+  assert.deepEqual([rates.rest, rates.restMost, model.resources.rest.closed], [g.G.PASSIVE_HP_REGEN, cap, true]);
+  near(fishing.makes.rest, Math.min(fishing.makes['action:fish/raw_shrimp'] * g.G.PASSIVE_HP_REGEN, fishing.makes['task:skilling'] * cap));
+  own.ways.forEach((w, i) => {
+    const feed = model.columns.find(c => c.id === 'feed:dire_imp:' + i);
+    if (w.lean) near(feed.uses.rest, w.rest); else assert.equal(feed.uses.rest, undefined);
+    near(feed.hours * 3600, w.seconds - own.seconds);
   });
   // (a slay task is priced by its meals: value.js)
   // the plan's answer feeds every kill of the mob some way
   const solved = planOf(g, data, sim, { inputs: true, queue: false }), fedN = own.ways.reduce((t, w, i) => t + (solved.x.get('feed:dire_imp:' + i) || 0), 0);
   const killsN = [...solved.x].reduce((t, [id, n]) => t + (/^(lucky)?kill:dire_imp$/.test(id) ? n * solved.model.columns.find(c => c.id === id).uses['meal:dire_imp'] : 0), 0);
   assert.ok(killsN > 0 && fedN >= killsN * (1 - 1e-6), fedN + ' meals for ' + killsN);
-  // an account whose own auto-eat setting is another (eat at 60%, no waste): each food is tried at that setting and
-  // at the game's, which the tool can set before a fight; the fight is the cheapest of all that beat the mob
+  // an account whose own auto-eat setting is another (eat at 60%, no waste): its fights are fed as late as is safe
+  // all the same, the tool sets that before a fight; its own waste setting is kept
   {
     const was = sim.autoEat;
     sim.autoEat = { hpThreshold: 0.6, maxWaste: 0 };
-    const both = fightFood(g, sim);
-    assert.deepEqual(both.settings, [{ threshold: 0.6, maxWaste: 0 }, { threshold: 0.75, maxWaste: 0.25 }]);
-    const tried = fightOptions(g, data, sim, e, { food: both });
-    assert.deepEqual(tried.map(o => o.carried.length + ':' + o.eat.threshold), ['6:0.6', ...Array(3).fill('1:0.6'), ...Array(3).fill('1:0.75')]);
-    near(fightOf(g, data, sim, e, { food: both }).cost, Math.min(...tried.filter(o => o.killed >= BEATEN).map(o => o.cost)));
+    const tried = fightOptions(g, data, sim, e, { food: fightFood(g, sim) }).filter(o => !o.lean);
+    assert.deepEqual(tried.map(o => o.carried.length), [6, 1, 1, 1]);
+    assert.ok(tried.every(o => o.eat.maxWaste === 0 && o.eat.threshold < 0.6 && o.killed === 1), JSON.stringify(tried.map(o => [o.eat, o.killed])));
     sim.autoEat = was;
   }
   // a dungeon's clear takes the food its runs ate, by the clear

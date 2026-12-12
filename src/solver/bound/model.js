@@ -227,6 +227,15 @@ export function boundModel(input) {
   // { heal } } what one item an activity makes heals; best.hp: the HP at hand (the account's own and its food's);
   // best.raids: { raidId: { seconds, hp } } the mean time and HP eaten of one clear of a tiered dungeon
   const hp = (best.mobs || best.food || best.raids) ? declare('hp', { closed: true, free: best.hp || 0, sources: ['the HP at hand', 'food made'] }) : null;
+  // the HP an account has back for nothing (a plan, best.rest: the HP a skilling action that works gives back, rule
+  // combat.spirit): what the lean way of a fight leaves a slay task short of full HP by (a way's `rest`, a kill) is
+  // had back by that many such actions, and no food is owed for it. A slay task is entered at the HP the account
+  // has then: what came back since the last one is HP its food need not heal, and a way's `rest` is the most a task
+  // can take of it (a task entered at full HP). A skilling task gives back no more than the max HP (best.restMost),
+  // and so does a dungeon try, which ends by a wipe (below). Counted over the whole plan: the order of its tasks is
+  // the route's to see to
+  const rest = hp && best.rest > 0 && Object.values(best.mobs || {}).some(m => (m.ways || []).some(w => w.rest > 0))
+    ? declare('rest', { closed: true, sources: ['skilling actions that work'] }) : null;
 
   // an item as a thing at hand. The floor asks only food for its raw, and counts it on the raw gathered. A plan
   // that counts what processing takes (best.inputs) keeps every item as a thing of its own, `item:<id>`: gathered
@@ -295,6 +304,8 @@ export function boundModel(input) {
       const stepBy = steps && steps.by && steps.by[a.skill + '/' + a.id];
       if (stepBy && !scrap) m[stepRes(a.tier + 1)] = (lucky ? 1 : times * got) * stepBy;
       const tasks = times * items / S, way = walkOf(walk, tasks);
+      // (the HP its actions that work give back, and no more than the max HP a task: an account that is full has none back)
+      if (rest && !scrap) { m[rest] = Math.min(times * (lucky ? 1 : got) * best.rest, tasks * (best.restMost || Infinity)); }
       m[countable('task:skilling')] = tasks; m[countable('task:skilling/t' + a.tier)] = tasks;
       m[slot] = slotsPerHour * (hours + way.seconds / HOUR) + (lucky ? 0 : f('skilling') * tasks);
       for (const [res, n] of Object.entries(way.makes)) m[res] = (m[res] || 0) + n;
@@ -413,7 +424,8 @@ export function boundModel(input) {
     // each meal then carries the damage of its family, so there are as many meals as kills and no more (the meal's
     // balance is `exact`): meals no kill ate would pay a style its damage out of the kills of another. Ways of one
     // family pay it by the kill itself)
-    const feeds = own && own.ways && own.ways.length > 1 ? own.ways.map((w, i) => ({ i, more: Math.max(0, w.seconds - own.seconds) / HOUR, uses: { ...eaten(w), ...drunk(w) }, family: w.family })) : null;
+    const fedWays = own && own.ways ? own.ways.map((w, i) => ({ w, i })).filter(({ w }) => (!w.lean || rest)) : [];
+    const feeds = fedWays.length > 1 ? fedWays.map(({ w, i }) => ({ i, more: Math.max(0, w.seconds - own.seconds) / HOUR, uses: { ...eaten(w), ...drunk(w), ...(w.lean && w.rest > 0 ? { [rest]: w.rest } : {}) }, family: w.family })) : null;
     const mixed = !!feeds && new Set(feeds.map(w => w.family)).size > 1;
     const free = !!feeds && !mixed && feeds.some(w => !(w.more > 0) && !Object.keys(w.uses).length), fedBy = feeds && !free ? feeds : null;
     const fed = !!fedBy && mixed;
@@ -509,6 +521,7 @@ export function boundModel(input) {
       const hours = (own ? own.seconds : (r.waves - 1) * best.raidWaveSeconds) / HOUR;
       const makes = { [countable('run:' + r.id)]: 1, [slot]: slotsPerHour * hours }, delve = own ? own.delve : earned.delve ? 0 : best.raidXp && best.raidXp[r.id];
       if (delve > 0) xpMakes('delve', 1, delve, makes);
+      if (rest && best.restMost > 0) makes[rest] = best.restMost; // (a run leaves its host at full HP: raid.instance)
       const uses = { ...(own && own.food ? eaten(own) : own && own.hp ? { [hp]: own.hp } : {}), ...drunk(own) };
       columns.push({ id: 'run:' + r.id + (figures && !own ? '@far' : own && i > 0 ? '~' + i : ''), hours, makes, ...(Object.keys(uses).length ? { uses } : {}) });
     }
@@ -522,6 +535,10 @@ export function boundModel(input) {
     for (const [i, own] of (tried.ways && tried.ways.length > 1 ? tried.ways : [tried]).entries()) {
       const hours = own.seconds / HOUR, makes = { [slot]: slotsPerHour * hours };
       if (own.delve > 0) xpMakes('delve', 1, own.delve, makes);
+      // (a try ends by a wipe, and after a wipe the host is at full HP whatever it had before the run: rule raid.wipe,
+      // measured. So a try gives back up to the max HP, like skilling actions that work: the HP its slay tasks'
+      // food need not heal)
+      if (rest && best.restMost > 0) makes[rest] = best.restMost;
       const uses = { ...(own.food && Object.keys(own.food).length ? eaten(own) : own.hp > 0 && hp ? { [hp]: own.hp } : {}), ...drunk(own) };
       columns.push({ id: 'try:' + id + (own.bare ? '~bare' : i > 0 ? '~' + i : ''), hours, makes, ...(Object.keys(uses).length ? { uses } : {}) });
     }
@@ -547,6 +564,7 @@ export function boundModel(input) {
       for (const [w, n] of Object.entries(own.reach || {})) put('reach:' + r.id + '/' + w, n);
       for (const [least, n] of Object.entries(own.deposits || {})) put('deposits:' + r.id + '/' + least, n);
       for (const [skill, amount] of Object.entries(own.xp || {})) xpMakes(skill, 1, amount, makes);
+      if (rest && best.restMost > 0) makes[rest] = best.restMost; // (a run leaves its host at full HP: raid.instance)
       const uses = { ...(own.food ? eaten(own) : own.hp > 0 && hp ? { [hp]: own.hp } : {}), ...drunk(own) };
       columns.push({ id: 'run:' + r.id + (own.as !== undefined ? '~' + own.as : ''), hours, makes, ...(Object.keys(uses).length ? { uses } : {}) });
     }
@@ -571,6 +589,9 @@ export function boundModel(input) {
         topChance.set(res, Math.max(topChance.get(res) || 0, c, r.chance(b, steady)));
       }
       for (const b of bands) if (hits[b] > 0) makes[countable(unitOf(b))] = hits[b];
+      // (a run leaves its host at full HP: raid.instance. Not one reset at once, which takes no time: a run started and
+      // ended to heal is the quirk the plan leaves to the Automator, rule raid.heal)
+      if (rest && best.restMost > 0 && hours > 0) makes[rest] = best.restMost;
       columns.push({ id: 'run:' + r.id + '@' + waves, hours, makes });
     }
     if (bands.length) {
