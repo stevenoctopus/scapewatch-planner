@@ -47,3 +47,21 @@ test('real game: levers and rerolls by the step\'s answer: the skill levers are 
   const bent = run({ levers: 'answer', reroll: 'answer' }), plain = run({});
   assert.ok(bent < 0.8 * plain, bent + ' against ' + plain);
 });
+
+test('real game: as a slay task starts, auto-eat is set to the setting its fight is planned at: as late as is safe, not the game\'s 75%', { skip }, () => {
+  const g = game(), data = logData(), sim = gameSim(g, data, { seed: 3 });
+  sim.items.set('copper_dagger', 1); sim.equip(sim.loadout, 'copper_dagger');
+  sim.items.set('shrimp', 400);
+  const policy = chainPolicy(g, data, [{ skill: 'slay', level: 3 }]);
+  assert.equal(sim.autoEat.hpThreshold, g.G.FOOD_AUTO_EAT_HP_THRESHOLD);
+  const mobs = policy.plans(sim).rates.mobs, taskId = Object.keys(mobs)[0];
+  assert.ok(taskId && mobs[taskId].eat.threshold < g.G.FOOD_AUTO_EAT_HP_THRESHOLD, JSON.stringify(mobs[taskId] && mobs[taskId].eat));
+  sim.task = { kind: 'slay', taskId, quantity: 3, lucky: false };
+  policy.choose(sim);
+  assert.deepEqual([sim.autoEat.hpThreshold, sim.autoEat.maxWaste], [mobs[taskId].eat.threshold, mobs[taskId].eat.maxWaste]);
+  // a skilling task leaves the setting as it stands
+  sim.task = null;
+  const was = { ...sim.autoEat };
+  policy.choose(sim);
+  assert.deepEqual(sim.autoEat, was);
+});

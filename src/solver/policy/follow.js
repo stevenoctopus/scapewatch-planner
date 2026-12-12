@@ -156,6 +156,10 @@ export function chainPolicy(game, data, steps, { every = 2, rest = 25, reroll = 
       const rolled = id => (plan && plan.x.get(id)) || 0, slayRows = levers !== 'answer' || !plan || rolled('lane:slay') > rolled('lane:skills');
       const lane = kills && slayRows && beaten.length && hpAsked(r.slaySize.max * most) <= r.hp + 1e-9 ? 'slay' : 'skills';
       if (sim.queue.lane !== lane) sim.queue.setLane(lane);
+      // auto-eat for the slay task that starts: the setting its fight is planned at, as late as is safe (plan.js
+      // fightOptions; the tool sets it before the fight. It was left at the game's 75% until 2026-12-11)
+      const under = sim.task && sim.task.kind === 'slay' && r.mobs ? r.mobs[sim.task.taskId] : null;
+      if (under && under.eat && sim.autoEat) sim.autoEat = { ...sim.autoEat, hpThreshold: under.eat.threshold, maxWaste: under.eat.maxWaste };
       if (plan && levers === 'answer') tune(sim, plan);
       const style = Object.values(r.fights || {}).map(f => f.skills).find(Boolean), x = (plan || other).x;
       if (style && x) { const paid = side => x.get('train:' + style[side]) || 0; if (paid('acc') > 0 || paid('str') > 0) sim.train = paid('acc') > paid('str') ? 'acc' : 'str'; }

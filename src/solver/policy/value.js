@@ -41,6 +41,9 @@ export function taskValue(plan, sim, task, { from = sim.place, readings = PLAN }
     const byTask = col.task && col.task.makes[res] !== undefined ? col.task.per * col.task.makes[res] : 0;
     makes[res] = cooldowns * (n - byTask - walked(col, res)) * (res.startsWith('xp:') ? onXp : whole);
   }
+  // the HP its actions give back is worth something only while HP is missing: what is given at full HP is lost
+  // (Steven, 2026-12-11: "We can't overheal"). No more than the account is expected to be short of when the task starts
+  if (makes.rest > 0) makes.rest = Math.min(makes.rest, hpMissing(plan, sim));
   // one whole task ends, whatever the plan counts a task's size as
   for (const [res, n] of Object.entries(col.task ? col.task.makes : {})) makes[res] = (makes[res] || 0) + n;
   // what the task makes toward the milestones (plan.bonus, milestones.js milestoneBonus), where the plan carries them
@@ -57,6 +60,22 @@ export function taskValue(plan, sim, task, { from = sim.place, readings = PLAN }
   ownWalk(col, seconds - work, makes);
   const bonus = bonusOf(plan, makes), hours = plan.worth({ makes, uses }) + bonus;
   return { hours, bonus, seconds, walk, work, trips, cooldowns, rate: seconds > 0 ? hours / (seconds / HOUR) : Infinity };
+}
+
+/**
+ * The HP the account of `sim` is expected to be short of full when its next task starts: what it is short of now;
+ * after a slay task under way, no less than that task leaves missing by the plan (rates.mobs' `restTask`); after a
+ * skilling task under way, less the HP its actions still give back (rates.rest an action, taken as all working).
+ */
+export function hpMissing(plan, sim) {
+  if (!sim.vitals) return 0;
+  const full = sim.d.getEffectiveMaxHP(), under = sim.task, r = plan.rates;
+  let hp = sim.vitals.hp;
+  if (under && under.kind === 'slay') {
+    const m = r.mobs && r.mobs[under.taskId], left = m ? Math.max(0, ...[m, ...(m.ways || [])].map(w => w.restTask || 0)) : 0;
+    hp = Math.min(hp, full - left);
+  } else if (under && under.kind === 'skilling') hp = Math.min(full, hp + (under.quantity || 0) * (r.rest || 0));
+  return Math.max(0, full - hp);
 }
 
 // A column of a plan that counts the walk to its tasks carries the mean walk of a unit (col.walk: { seconds, makes },

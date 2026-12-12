@@ -155,3 +155,23 @@ test('the policy by worth weighs slay tasks with the others, and counts the next
   byWorth(() => p).choose(rich);
   assert.equal(rich.queue.rows[0].picked, 1);
 });
+
+test('hpMissing: the HP the account is expected to be short of when its next task starts; a skilling task\'s free HP is worth nothing at full HP', async () => {
+  const { hpMissing } = await import('../src/solver/policy/value.js');
+  const sim = { d: { getEffectiveMaxHP: () => 40 }, vitals: { hp: 40 }, task: null };
+  const plan = { rates: { rest: 1, mobs: { slime: { ways: [{ restTask: 12 }, { lean: true, restTask: 12 }] } } } };
+  assert.equal(hpMissing(plan, sim), 0); // at full HP nothing can be given back
+  sim.vitals.hp = 25;
+  assert.equal(hpMissing(plan, sim), 15);
+  // a skilling task under way gives back an HP an action until the next task starts
+  sim.task = { kind: 'skilling', quantity: 10 };
+  assert.equal(hpMissing(plan, sim), 5);
+  sim.task = { kind: 'skilling', quantity: 60 };
+  assert.equal(hpMissing(plan, sim), 0);
+  // a slay task under way leaves the account at least what the plan says such a task leaves missing
+  sim.vitals.hp = 40; sim.task = { kind: 'slay', taskId: 'slime', quantity: 5 };
+  assert.equal(hpMissing(plan, sim), 12);
+  sim.vitals.hp = 20;
+  assert.equal(hpMissing(plan, sim), 20);
+  assert.equal(hpMissing(plan, { d: sim.d, vitals: null, task: null }), 0); // (a simulation with no fights)
+});
