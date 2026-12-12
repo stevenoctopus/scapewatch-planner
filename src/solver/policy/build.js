@@ -601,6 +601,7 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
     }
     return null;
   };
+  let batches = 0; // (the batches of candidates measured so far: the same count in every member of a crew)
   const pick = (i, done, got) => {
     // the steps to begin with, in their order; one that cannot be had as the account then is, is left out and told
     // (the chain says so: chain.js chainPlan's `refused`)
@@ -690,18 +691,20 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
     // candidates of the table }): a long step shows that it moves, and what takes its time)
     // Candidates are measured a batch at a time: each is measured with the candidate left as it was, and what was
     // found (`found`) is written on it when the build comes to it (`apply`). With a crew (crew.js) the batch is
-    // shared out, the j-th to member j mod n, and the members exchange what they found: the build goes on as if
+    // shared out, each member taking the next that nobody has taken, and the members exchange what they found: the build goes on as if
     // one had measured them all. A solver fault in any member stops them all.
-    const found = (c, j, seconds) => ({ j, seconds, gates: c.gates, gain: c.gain, hours: c.hours, rate: c.rate, members: c.members ? c.members.map(m => ({ id: m.id, gain: m.gain, hours: m.hours })) : null });
+    const found = (c, j, seconds) => ({ j, seconds, by: crew ? crew.k : undefined, gates: c.gates, gain: c.gain, hours: c.hours, rate: c.rate, members: c.members ? c.members.map(m => ({ id: m.id, gain: m.gain, hours: m.hours })) : null });
     const apply = (c, r) => {
       c.gates = r.gates; c.gain = r.gain; c.hours = r.hours; c.rate = r.rate;
       if (r.members) { c.members = c.members.filter(m => r.members.some(x => x.id === m.id)); for (const m of c.members) { const x = r.members.find(y => y.id === m.id); m.gain = x.gain; m.hours = x.hours; } }
     };
     const heard = (c, r, by) => { if (progress) progress({ i, measured: c.step, gain: r.gain, rate: r.rate, hours: r.hours, seconds: r.seconds, left: table.length, by }); };
     const batch = list => {
-      const out = new Array(list.length), mine = [];
-      list.forEach((c, j) => {
-        if (crew && j % crew.n !== crew.k) return;
+      const out = new Array(list.length), mine = [], turn = crew ? ++batches : 0;
+      for (let at = 0; ;) {
+        const j = crew ? crew.claim(turn) : at++;
+        if (j >= list.length) break;
+        const c = list[j];
         const was = { gates: c.gates, gain: c.gain, hours: c.hours, rate: c.rate, members: c.members, each: c.members ? c.members.map(m => [m, m.gain, m.hours]) : null }, began = Date.now();
         let r;
         try { measureOne(c); r = found(c, j, (Date.now() - began) / 1000); }
@@ -710,12 +713,12 @@ export function chainBuild(game, data, sim, { first = [], only = null, skills: a
         if (was.members) { c.members = was.members; for (const [m, gain, hours] of was.each) { m.gain = gain; m.hours = hours; } }
         out[j] = r; mine.push(r);
         if (!r.error) heard(c, r, crew ? crew.k : undefined);
-      });
+      }
       if (crew) {
         let h = 5381; for (const c of list) for (const ch of c.key || JSON.stringify(c.step)) h = (Math.imul(h, 33) ^ ch.charCodeAt(0)) >>> 0;
         const all = crew.exchange(i + ':' + list.length + ':' + h, mine), bad = all.find(r => r.error);
         if (bad) throw Object.assign(new Error(bad.error.message), { fault: true }, bad.error.programme ? { programme: bad.error.programme } : {});
-        for (const r of all) { if (out[r.j] === undefined) heard(list[r.j], r, r.j % crew.n); out[r.j] = r; }
+        for (const r of all) { if (out[r.j] === undefined) heard(list[r.j], r, r.by); out[r.j] = r; } // (heard: what the others measured, told once all is exchanged)
       }
       return out;
     };

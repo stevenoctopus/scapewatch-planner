@@ -4,7 +4,8 @@
 //   REACH=1 node scripts/route-build.mjs route.jsonl        # reach mode: where no candidate gains, the cheapest gate
 //   CORES=8 ...                                             # a crew of 8 threads shares out the candidates measured
 //                                                           # (src/solver/policy/crew.js: the route is the same as alone)
-//   QUIET=1 ...                                             # no line for each candidate measured
+//   QUIET=1 ...                                             # no line for each candidate measured (with a crew the lines
+//                                                           # are in <steps.jsonl>.crew.log, each member's as it measures)
 //
 // Reads the game's files from $SW_GAME_DATA and the wiki tables from $SW_WIKI_DATA (see scripts/log-check.mjs).
 // Every step taken is appended to the jsonl file as soon as it is chosen; a run begins with the steps already
@@ -44,7 +45,10 @@ const log = member ? null : x => {
     + (x.plan ? ' plan ' + x.plan.toFixed(0) : ''));
 };
 // (each candidate as it is measured: a long step shows that it moves. QUIET=1: only the steps)
-const progress = member || process.env.QUIET === '1' ? null : x => console.log('      ' + seconds().padStart(6) + ' s  measured ' + name(x.measured).padEnd(44) + ' gain ' + (x.gain || 0).toFixed(1).padStart(9) + ' in ' + x.seconds.toFixed(0).padStart(4) + ' s, of ' + x.left + (x.by !== undefined ? ' (member ' + x.by + ')' : ''));
+// (every member of a crew writes its own to <steps.jsonl>.crew.log at once: the host prints only between its own)
+const say = member || crew ? line => fs.appendFileSync(file + '.crew.log', line + '\n') : line => console.log(line);
+const me = member ? member.k : 0;
+const progress = process.env.QUIET === '1' ? null : x => (x.by === undefined || x.by === me) && say('      ' + seconds().padStart(6) + ' s  measured ' + name(x.measured).padEnd(44) + ' gain ' + (x.gain || 0).toFixed(1).padStart(9) + ' in ' + x.seconds.toFixed(0).padStart(4) + ' s, of ' + x.left + (x.by !== undefined ? ' (member ' + x.by + ')' : ''));
 if (!member) console.log('first', first.length, 'steps' + (crew ? ', a crew of ' + crew.n : ''));
 const b = chainBuild(g, data, sim, { first, most: +most, gear: true, talents: true, refresh: 1000, worth: +worth, reach: process.env.REACH === '1', log, progress, crew });
 if (member) process.exit(0);
